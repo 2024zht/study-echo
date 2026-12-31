@@ -1,0 +1,36 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python / FastAPI backend
+backend/.venv/
+backend/data/
+backend/.pytest_cache/
+backend/.coverage
+backend/htmlcov/
+**/__pycache__/
+**/*.py[cod]
+**/*.egg-info/
+
+# Flutter / Android / Gradle artifacts
+app/build/
+app/android/build/
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/android/.gradle/
+app/android/local.properties
+app/android/app/debug/
+app/android/app/profile/
+app/android/app/release/
+**/*.apk
+**/*.aab
+**/*.ipa
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml

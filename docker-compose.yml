@@ -1,0 +1,57 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: studyecho-backend
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://studyecho:studyecho_dev@postgres:5432/studyecho
+      STORAGE_DIR: /data/storage
+      JWT_SECRET: change-me-in-production
+      PROVIDER_MODE: ${PROVIDER_MODE:-mock}
+      TTS_PROVIDER: ${TTS_PROVIDER:-mock}
+      VLM_API_BASE: ${VLM_API_BASE:-}
+      VLM_API_KEY: ${VLM_API_KEY:-}
+      VLM_MODEL: ${VLM_MODEL:-gpt-4o-mini}
+    volumes:
+      - backend_storage:/data/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: studyecho-postgres
+    environment:
+      POSTGRES_DB: studyecho
+      POSTGRES_USER: studyecho
+      POSTGRES_PASSWORD: studyecho_dev
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U studyecho"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    container_name: studyecho-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: studyecho
+      MINIO_ROOT_PASSWORD: studyecho_minio_dev
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+
+volumes:
+  backend_storage:
+  postgres_data:
+  minio_data:
