@@ -10,10 +10,12 @@ from app.api.v1 import (
     mistakes,
     playlists,
     privacy,
+    question_banks,
     sync,
     telemetry,
     textbooks,
     today,
+    voices,
 )
 from app.core.config import get_settings
 from app.db.session import init_db
@@ -57,7 +59,9 @@ def create_app() -> FastAPI:
         mistakes.router,
         today.router,
         playlists.router,
+        voices.router,
         textbooks.router,
+        question_banks.router,
         sync.router,
         privacy.router,
         telemetry.router,

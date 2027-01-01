@@ -19,6 +19,8 @@ dependencies = [
     "openai>=1.50.0",
     "httpx>=0.27.0",
     "pillow>=10.4.0",
+    "rapidocr-onnxruntime>=1.4.4",
+    "dashscope>=2.2.0",
 ]
 
 [dependency-groups]

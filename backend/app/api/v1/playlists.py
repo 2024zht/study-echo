@@ -4,7 +4,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import get_current_user
-from app.db.models import Playlist, PlaylistItem, TtsAudioAsset, User, new_id
+from app.db.models import Playlist, PlaylistItem, TtsAudioAsset, User, VoicePreference, new_id
 from app.db.session import get_db
 from app.providers.factory import get_tts_provider
 from app.services.tts_service import (
@@ -157,11 +157,17 @@ async def preflight(
 async def synthesize(
     playlist_id: str,
     speed: float = 1.0,
+    voice_id: str | None = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     storage = get_storage()
-    tts = get_tts_provider()
+    pref = (
+        await db.execute(select(VoicePreference).where(VoicePreference.user_id == user.id))
+    ).scalar_one_or_none()
+    chosen_voice = voice_id or (pref.active_voice_id if pref else None)
+    ds_key = pref.dashscope_api_key_override if pref else None
+    tts = get_tts_provider(dashscope_api_key=ds_key, voice_id=chosen_voice)
     return await synthesize_playlist_audio(
         db=db,
         storage=storage,
@@ -169,6 +175,7 @@ async def synthesize(
         user=user,
         playlist_id=playlist_id,
         speed=speed,
+        voice_id=chosen_voice,
     )
 
 
@@ -190,4 +197,6 @@ async def download_audio_segment(
     if seg is None or not seg.remote_key:
         raise HTTPException(status_code=404, detail="音频片段不存在")
     storage = get_storage()
-    return Response(content=storage.get_bytes(seg.remote_key), media_type="audio/wav")
+    data = storage.get_bytes(seg.remote_key)
+    media = "audio/wav" if data[:4] == b"RIFF" or seg.remote_key.endswith(".wav") else "audio/mpeg"
+    return Response(content=data, media_type=media)

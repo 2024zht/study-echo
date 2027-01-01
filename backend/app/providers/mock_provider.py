@@ -172,6 +172,16 @@ class MockQuestionGenProvider:
                 ]
                 ans = "A"
                 expl = f"原文依据（第 {page_idx + 1} 页）：“{quote}”。"
+            elif qtype == "multi":
+                stem = f"【多选】关于“{sentence[:20]}”，下列理解正确的有（ ）。"
+                options = [
+                    f"A. {sentence[:32]}",
+                    f"B. 应紧扣第 {page_idx + 1} 页所强调的核心论断把握其内涵",
+                    "C. 脱离历史条件和现实实践照搬教条",
+                    "D. 原文明确否定的错误倾向",
+                ]
+                ans = "AB"
+                expl = f"多项正确依据（第 {page_idx + 1} 页）：“{quote}”，C、D 与原文立场相悖。"
             else:
                 stem = f"请结合所选教材内容，简述“{sentence[:20]}”的核心含义。"
                 options = []

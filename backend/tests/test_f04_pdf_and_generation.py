@@ -152,3 +152,36 @@ async def test_corrupt_pdf_rejected_clearly(client: AsyncClient):
     )
     assert resp.status_code == 400
     assert "损坏" in resp.json()["detail"] or "格式" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_char_level_single_sentence_hit_test_inside_paragraph(client: AsyncClient):
+    """Verify highlighting just ONE line inside a multi-line paragraph extracts ONLY that line."""
+    auth = await register_and_auth(client)
+    h = auth["headers"]
+
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((60, 180), "SENTENCE_ONE_ONLY_THIS_LINE", fontsize=12)
+    page.insert_text((60, 210), "SENTENCE_TWO_MUST_NOT_APPEAR", fontsize=12)
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    tb_id = (
+        await client.post(
+            "/api/v1/textbooks/import",
+            files={"file": ("lines.pdf", pdf_bytes, "application/pdf")},
+            headers=h,
+        )
+    ).json()["id"]
+
+    hit = await client.post(
+        f"/api/v1/textbooks/{tb_id}/hit-test",
+        json={"page_index": 0, "norm_rect": [0.08, 0.195, 0.70, 0.224]},
+        headers=h,
+    )
+    assert hit.status_code == 200
+    txt = hit.json()["extracted_text"]
+    assert "SENTENCE_ONE_ONLY_THIS_LINE" in txt
+    assert "SENTENCE_TWO_MUST_NOT_APPEAR" not in txt
+

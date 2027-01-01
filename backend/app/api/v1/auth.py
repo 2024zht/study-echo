@@ -5,11 +5,15 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
+from app.core.config import get_settings
 from app.core.security import create_access_token, get_current_user, hash_password, verify_password
 from app.db.models import Device, User, new_id
 from app.db.session import get_db
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+settings = get_settings()
+settings = get_settings()
 
 
 class RegisterIn(BaseModel):
@@ -24,6 +28,13 @@ class RegisterIn(BaseModel):
 class LoginIn(BaseModel):
     email: str
     password: str
+    device_id: str | None = None
+    device_name: str = "当前设备"
+    platform: str = "android"
+
+
+class DevQuickLoginIn(BaseModel):
+    email: str = "na@gmail.com"
     device_id: str | None = None
     device_name: str = "当前设备"
     platform: str = "android"
@@ -87,6 +98,45 @@ async def login(payload: LoginIn, db: AsyncSession = Depends(get_db)):
     user = res.scalar_one_or_none()
     if user is None or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="邮箱或密码错误")
+
+    if payload.device_id:
+        dev_res = await db.execute(select(Device).where(Device.id == payload.device_id))
+        dev = dev_res.scalar_one_or_none()
+        if dev is None:
+            db.add(
+                Device(
+                    id=payload.device_id,
+                    user_id=user.id,
+                    device_name=payload.device_name,
+                    platform=payload.platform,
+                    last_seen_at=datetime.now(timezone.utc),
+                )
+            )
+        else:
+            dev.user_id = user.id
+            dev.device_name = payload.device_name
+            dev.platform = payload.platform
+            dev.last_seen_at = datetime.now(timezone.utc)
+        await db.commit()
+
+    token = create_access_token(user.id)
+    return {"access_token": token, "token_type": "bearer", "user": _user_dict(user)}
+
+
+@router.post("/dev-quick-login")
+async def dev_quick_login(payload: DevQuickLoginIn, db: AsyncSession = Depends(get_db)):
+    """Local development convenience endpoint (disabled outside mock/dev mode)."""
+    if settings.provider_mode != "mock" and not settings.debug:
+        raise HTTPException(status_code=404, detail="Not found")
+
+    email = payload.email.strip().lower()
+    res = await db.execute(select(User).where(User.email == email))
+    user = res.scalar_one_or_none()
+    if user is None:
+        res = await db.execute(select(User).where(User.display_name == "test"))
+        user = res.scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail="测试账号不存在")
 
     if payload.device_id:
         dev_res = await db.execute(select(Device).where(Device.id == payload.device_id))

@@ -17,13 +17,15 @@ def _normalize_answer(val: str | None) -> str:
     if not val:
         return ""
     s = val.strip().upper()
-    # Allow matching "B" with "B. 错误" or judge aliases
-    if len(s) >= 2 and s[0] in ("A", "B", "C", "D", "E") and s[1] in (".", "、", " "):
-        s = s[0]
     if s in ("TRUE", "T", "对", "正确", "√"):
-        return "TRUE"
+        return "A"
     if s in ("FALSE", "F", "错", "错误", "×"):
-        return "FALSE"
+        return "B"
+    if len(s) >= 2 and s[0] in ("A", "B", "C", "D", "E", "F") and s[1] in (".", "、", " "):
+        return s[0]
+    compact = s.replace(",", "").replace("，", "").replace("、", "").replace(" ", "")
+    if compact and len(compact) <= 6 and all(c in ("A", "B", "C", "D", "E", "F") for c in compact):
+        return "".join(sorted(set(compact)))
     return s
 
 
@@ -165,7 +167,7 @@ async def submit_attempt(
     is_correct: bool | None = None
 
     if not is_skipped:
-        if item.question_type in ("single", "judge"):
+        if item.question_type in ("single", "multi", "judge"):
             # STRICT GUARD: only confirmed_answer may be used for auto-grading
             if not item.confirmed_answer:
                 raise HTTPException(

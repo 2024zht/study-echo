@@ -382,3 +382,91 @@ class TelemetryEvent(Base):
     edited_field_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     skip_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class QuestionBank(Base):
+    """User-uploaded external question bank (JSON/ZIP/CSV/MD/PDF) for zero-token topic matching."""
+
+    __tablename__ = "question_banks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    subject: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_format: Mapped[str] = mapped_column(String(24), default="json", nullable=False)
+    question_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class BankQuestion(Base):
+    """Individual structured question stored inside a user's QuestionBank."""
+
+    __tablename__ = "bank_questions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    bank_id: Mapped[str] = mapped_column(
+        ForeignKey("question_banks.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    chapter: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    question_type: Mapped[str] = mapped_column(
+        String(24), default="single", nullable=False
+    )  # single | multi | judge | short_answer
+    stem: Mapped[str] = mapped_column(Text, nullable=False)
+    options_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    answer: Mapped[str] = mapped_column(Text, nullable=False)
+    explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_label: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    tag: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    search_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("ix_bank_questions_user_type", "user_id", "question_type"),
+    )
+
+
+class VoicePreference(Base):
+    """Per-user active TTS voice selection and optional local DashScope API key override."""
+
+    __tablename__ = "voice_preferences"
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    active_voice_id: Mapped[str] = mapped_column(
+        String(128), default="longxiaochun_v2", nullable=False
+    )
+    dashscope_api_key_override: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class VoiceProfile(Base):
+    """User-cloned custom voices created via Alibaba Cloud DashScope CosyVoice v2."""
+
+    __tablename__ = "voice_profiles"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), default="dashscope", nullable=False)
+    model: Mapped[str] = mapped_column(String(64), default="cosyvoice-v2", nullable=False)
+    provider_voice_id: Mapped[str] = mapped_column(String(160), nullable=False)
+    ref_audio_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    sample_audio_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="ready", nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )

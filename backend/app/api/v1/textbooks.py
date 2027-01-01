@@ -6,9 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import get_current_user
-from app.db.models import PdfAnnotation, Textbook, User, new_id
+from app.db.models import PdfAnnotation, StudyItem, Textbook, User, new_id, utcnow
 from app.db.session import get_db
 from app.providers.factory import get_question_gen_provider
+from app.services.ocr_pipeline import serialize_item
 from app.services.pdf_service import (
     delete_textbook,
     generate_questions_from_annotations,
@@ -46,9 +47,11 @@ class AnnotationCreateIn(BaseModel):
 
 class GenerateQuestionsIn(BaseModel):
     annotation_ids: list[str]
-    question_types: list[str] = Field(default_factory=lambda: ["single", "judge", "short_answer"])
+    question_types: list[str] = Field(default_factory=lambda: ["single", "multi", "judge", "short_answer"])
     requested_count: int = Field(default=5, ge=1, le=20)
     difficulty: str = "medium"
+    source_mode: str = Field(default="ai")  # ai | bank | hybrid
+    bank_ids: list[str] | None = None
 
 
 @router.get("")
@@ -155,8 +158,106 @@ async def list_annotations(
     if page_index is not None:
         q = q.where(PdfAnnotation.page_index == page_index)
     q = q.order_by(PdfAnnotation.page_index.asc(), PdfAnnotation.created_at.asc())
-    res = await db.execute(q)
-    return {"annotations": [serialize_annotation(a) for a in res.scalars().all()]}
+    anns = list((await db.execute(q)).scalars().all())
+
+    # Count historical questions linked to each annotation
+    items_res = await db.execute(
+        select(StudyItem).where(
+            StudyItem.user_id == user.id,
+            StudyItem.deleted_at.is_(None),
+        )
+    )
+    q_counts: dict[str, int] = {}
+    for it in items_res.scalars().all():
+        anchor = it.source_anchor_json or {}
+        if anchor.get("textbook_id") != textbook_id:
+            continue
+        linked_ids: set[str] = set()
+        if anchor.get("annotation_id"):
+            linked_ids.add(str(anchor["annotation_id"]))
+        for aid in anchor.get("source_annotation_ids") or []:
+            linked_ids.add(str(aid))
+        for aid in linked_ids:
+            q_counts[aid] = q_counts.get(aid, 0) + 1
+
+    out = []
+    for a in anns:
+        d = serialize_annotation(a)
+        d["question_count"] = q_counts.get(a.id, 0)
+        out.append(d)
+    return {"annotations": out}
+
+
+@router.get("/{textbook_id}/questions")
+async def list_textbook_questions(
+    textbook_id: str,
+    annotation_id: str | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return persisted historical questions generated/matched for this textbook (optionally filtered by one highlight)."""
+    res = await db.execute(
+        select(StudyItem)
+        .where(
+            StudyItem.user_id == user.id,
+            StudyItem.deleted_at.is_(None),
+        )
+        .order_by(StudyItem.created_at.desc())
+    )
+    matched: list[dict[str, Any]] = []
+    for it in res.scalars().all():
+        anchor = it.source_anchor_json or {}
+        if anchor.get("textbook_id") != textbook_id:
+            continue
+        if annotation_id:
+            primary = str(anchor.get("annotation_id") or "")
+            others = [str(x) for x in (anchor.get("source_annotation_ids") or [])]
+            if annotation_id != primary and annotation_id not in others:
+                continue
+        matched.append(serialize_item(it))
+    return {"questions": matched, "count": len(matched)}
+
+
+@router.delete("/annotations/{annotation_id}")
+async def delete_annotation(
+    annotation_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(PdfAnnotation).where(
+            PdfAnnotation.id == annotation_id,
+            PdfAnnotation.user_id == user.id,
+            PdfAnnotation.deleted_at.is_(None),
+        )
+    )
+    ann = res.scalar_one_or_none()
+    if ann is None:
+        raise HTTPException(status_code=404, detail="标注不存在")
+    ann.deleted_at = utcnow()
+    ann.version += 1
+    await db.commit()
+    return {"deleted_annotation_id": annotation_id}
+
+
+@router.patch("/{textbook_id}/progress")
+async def update_reading_progress(
+    textbook_id: str,
+    payload: dict[str, Any],
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(Textbook).where(Textbook.id == textbook_id, Textbook.user_id == user.id)
+    )
+    tb = res.scalar_one_or_none()
+    if tb is None:
+        raise HTTPException(status_code=404, detail="教材不存在")
+    if "last_page_index" in payload:
+        tb.last_page_index = max(0, int(payload["last_page_index"]))
+        tb.version += 1
+        await db.commit()
+    return {"id": tb.id, "last_page_index": tb.last_page_index}
 
 
 @router.post("/{textbook_id}/annotations", status_code=201)
@@ -210,7 +311,8 @@ async def generate_questions(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if not user.cloud_ai_consent:
+    source_mode = payload.source_mode if payload.source_mode in ("ai", "bank", "hybrid") else "ai"
+    if source_mode in ("ai", "hybrid") and not user.cloud_ai_consent:
         raise HTTPException(
             status_code=403,
             detail="尚未授权云端 AI 出题，请先确认隐私说明。",
@@ -225,6 +327,8 @@ async def generate_questions(
         question_types=payload.question_types,
         requested_count=payload.requested_count,
         difficulty=payload.difficulty,
+        source_mode=source_mode,
+        bank_ids=payload.bank_ids,
     )
 
 

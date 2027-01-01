@@ -215,11 +215,13 @@ async def synthesize_playlist_audio(
     playlist_id: str,
     speed: float = 1.0,
     only_stale_or_missing: bool = True,
+    voice_id: str | None = None,
 ) -> dict[str, Any]:
-    """Synthesize TTS segments with per-item failure isolation and content_version tracking."""
+    """Synthesize TTS segments with per-item failure isolation, voice_id awareness, and content_version tracking."""
     pf = await preflight_playlist(db, user, playlist_id)
     results: list[dict[str, Any]] = []
     failed: list[dict[str, Any]] = []
+    voice_tag = (voice_id or "default").replace("/", "_")
 
     for entry in pf["playable"]:
         item_id = entry["study_item_id"]
@@ -240,6 +242,7 @@ async def synthesize_playlist_audio(
                 and seg_row is not None
                 and seg_row.status == "ready"
                 and seg_row.content_version == cv
+                and (voice_id is None or (seg_row.remote_key and f"_{voice_tag}." in seg_row.remote_key))
             ):
                 results.append(
                     {
@@ -254,9 +257,14 @@ async def synthesize_playlist_audio(
                 continue
 
             try:
-                audio_bytes, dur_ms = await tts_provider.synthesize(text=text, speed=speed)
+                audio_bytes, dur_ms = await tts_provider.synthesize(
+                    text=text,
+                    voice=voice_id or "",
+                    speed=speed,
+                )
+                ext = "wav" if audio_bytes[:4] == b"RIFF" else "mp3"
                 key = storage.put_bytes(
-                    user.id, "audio", f"{item_id}_{seg_type}_v{cv}.wav", audio_bytes
+                    user.id, "audio", f"{item_id}_{seg_type}_v{cv}_{voice_tag}.{ext}", audio_bytes
                 )
                 if seg_row is None:
                     seg_row = TtsAudioAsset(

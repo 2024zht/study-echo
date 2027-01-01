@@ -28,10 +28,13 @@ class Settings(BaseSettings):
     vlm_api_key: str = ""
     vlm_model: str = "gpt-4o-mini"
 
-    tts_provider: Literal["mock", "edge", "openai"] = "mock"
+    tts_provider: Literal["mock", "edge", "openai", "dashscope"] = "mock"
     tts_voice: str = "zh-CN-XiaoxiaoNeural"
     openai_tts_model: str = "tts-1"
     openai_tts_voice: str = "alloy"
+    dashscope_api_key: str = ""
+    dashscope_tts_model: str = "cosyvoice-v2"
+    dashscope_default_voice: str = "longxiaochun_v2"
 
     cors_origins: list[str] = ["*"]
 
