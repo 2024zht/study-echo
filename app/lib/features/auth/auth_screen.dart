@@ -21,14 +21,51 @@ class AuthScreen extends ConsumerStatefulWidget {
 
 class _AuthScreenState extends ConsumerState<AuthScreen> {
   final _serverCtrl = TextEditingController(text: defaultBackendBaseUrl());
-  final _emailCtrl = TextEditingController();
+  final _emailCtrl = TextEditingController(
+    text: kDebugMode ? 'na@gmail.com' : '',
+  );
   final _passwordCtrl = TextEditingController();
   final _nameCtrl = TextEditingController(text: '小林');
 
   bool _isRegister = false;
   bool _showServerConfig = false;
   bool _loading = false;
+  bool _autoRestoring = true;
   String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(_runAutoRestore);
+  }
+
+  Future<void> _runAutoRestore() async {
+    final ok = await ref
+        .read(studyStoreProvider.notifier)
+        .restoreOrAutoLogin(defaultServerBaseUrl: defaultBackendBaseUrl());
+    if (mounted && !ok) {
+      setState(() => _autoRestoring = false);
+    }
+  }
+
+  Future<void> _quickLoginTestAccount() async {
+    setState(() {
+      _loading = true;
+      _errorText = null;
+    });
+    try {
+      await ref.read(studyStoreProvider.notifier).devQuickLoginOnline(
+            serverBaseUrl: _serverCtrl.text.trim(),
+            email: 'na@gmail.com',
+          );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorText = '快捷登录失败：$e');
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -82,6 +119,30 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     final pal = EchoPalette.of(context);
+    if (_autoRestoring) {
+      return Scaffold(
+        backgroundColor: pal.canvas,
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const EchoBrandMark(size: 48),
+              const SizedBox(height: 16),
+              const SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2.2),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '正在连接账号并同步资料…',
+                style: TextStyle(fontSize: 13, color: pal.inkSecondary),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Scaffold(
       backgroundColor: pal.canvas,
       body: SafeArea(
@@ -229,6 +290,18 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                           loading: _loading,
                           fullWidth: true,
                         ),
+                        if (kDebugMode && !_isRegister) ...[
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            width: double.infinity,
+                            child: EchoSecondaryButton(
+                              label: '一键登录测试账号（test）',
+                              icon: Icons.bolt_rounded,
+                              onPressed:
+                                  _loading ? null : _quickLoginTestAccount,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),

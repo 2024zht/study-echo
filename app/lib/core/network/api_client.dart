@@ -92,6 +92,21 @@ class ApiClient {
     return Map<String, dynamic>.from(resp.data as Map);
   }
 
+  Future<Map<String, dynamic>> devQuickLogin({
+    String email = 'na@gmail.com',
+    String? deviceId,
+    String deviceName = 'Flutter Device',
+    String platform = 'android',
+  }) async {
+    final resp = await dio.post('/auth/dev-quick-login', data: {
+      'email': email,
+      'device_id': deviceId,
+      'device_name': deviceName,
+      'platform': platform,
+    });
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
   Future<Map<String, dynamic>> getMe() async {
     final resp = await dio.get('/auth/me');
     return Map<String, dynamic>.from(resp.data as Map);
@@ -224,6 +239,17 @@ class ApiClient {
     return Map<String, dynamic>.from(resp.data as Map);
   }
 
+  Future<Map<String, dynamic>> addManualMistake(
+    String studyItemId, {
+    List<String> mistakeReasons = const [],
+  }) async {
+    final resp = await dio.post('/mistakes/manual', data: {
+      'study_item_id': studyItemId,
+      'mistake_reasons': mistakeReasons,
+    });
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
   Future<Map<String, dynamic>> submitAttempt({
     required String studyItemId,
     String? userAnswer,
@@ -336,9 +362,26 @@ class ApiClient {
   Future<Uint8List> downloadTextbookPdfBytes(String textbookId) async {
     final resp = await dio.get<List<int>>(
       '/textbooks/$textbookId/file',
-      options: Options(responseType: ResponseType.bytes),
+      options: Options(
+        responseType: ResponseType.bytes,
+        receiveTimeout: const Duration(minutes: 5),
+      ),
     );
     return Uint8List.fromList(resp.data ?? const []);
+  }
+
+  /// Stream large PDF textbooks directly to disk with download progress (PRD F05).
+  Future<void> downloadTextbookPdfToFile(
+    String textbookId,
+    String savePath, {
+    void Function(int received, int total)? onReceiveProgress,
+  }) async {
+    await dio.download(
+      '/textbooks/$textbookId/file',
+      savePath,
+      onReceiveProgress: onReceiveProgress,
+      options: Options(receiveTimeout: const Duration(minutes: 5)),
+    );
   }
 
   Future<Map<String, dynamic>> hitTestTextbook(
@@ -362,6 +405,33 @@ class ApiClient {
     return Map<String, dynamic>.from(resp.data as Map);
   }
 
+  Future<Map<String, dynamic>> listTextbookQuestions(
+    String textbookId, {
+    String? annotationId,
+  }) async {
+    final resp = await dio.get(
+      '/textbooks/$textbookId/questions',
+      queryParameters: {'annotation_id': ?annotationId},
+    );
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
+  Future<Map<String, dynamic>> deleteAnnotation(String annotationId) async {
+    final resp = await dio.delete('/textbooks/annotations/$annotationId');
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
+  Future<Map<String, dynamic>> updateTextbookProgress(
+    String textbookId, {
+    required int lastPageIndex,
+  }) async {
+    final resp = await dio.patch(
+      '/textbooks/$textbookId/progress',
+      data: {'last_page_index': lastPageIndex},
+    );
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
   Future<Map<String, dynamic>> createAnnotation(
     String textbookId,
     Map<String, dynamic> payload,
@@ -382,9 +452,11 @@ class ApiClient {
   Future<Map<String, dynamic>> generateQuestions(
     String textbookId, {
     required List<String> annotationIds,
-    List<String> questionTypes = const ['single', 'judge', 'short_answer'],
+    List<String> questionTypes = const ['single', 'multi', 'judge', 'short_answer'],
     int requestedCount = 5,
     String difficulty = 'medium',
+    String sourceMode = 'ai',
+    List<String>? bankIds,
   }) async {
     final resp = await dio.post(
       '/textbooks/$textbookId/generate-questions',
@@ -393,8 +465,104 @@ class ApiClient {
         'question_types': questionTypes,
         'requested_count': requestedCount,
         'difficulty': difficulty,
+        'source_mode': sourceMode,
+        'bank_ids': ?bankIds,
       },
     );
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
+  // ---- Question Banks (Zero-Token Upload & Matching) ----
+
+  Future<Map<String, dynamic>> listQuestionBanks() async {
+    final resp = await dio.get('/question-banks');
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
+  Future<Map<String, dynamic>> importQuestionBank(
+    String filePath, {
+    String? name,
+    String? subject,
+  }) async {
+    final form = FormData.fromMap({
+      'file': await MultipartFile.fromFile(filePath),
+      'name': ?name,
+      'subject': ?subject,
+    });
+    final resp = await dio.post(
+      '/question-banks/import',
+      data: form,
+      options: Options(receiveTimeout: const Duration(minutes: 2)),
+    );
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
+  Future<Map<String, dynamic>> deleteQuestionBank(String bankId) async {
+    final resp = await dio.delete('/question-banks/$bankId');
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
+  // ---- Alibaba Cloud DashScope CosyVoice v2 & Voice Cloning ----
+
+  Future<Map<String, dynamic>> listVoices() async {
+    final resp = await dio.get('/voices');
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
+  Future<Map<String, dynamic>> saveDashScopeKey(String apiKey) async {
+    final resp = await dio.post(
+      '/voices/config',
+      data: {'dashscope_api_key': apiKey},
+    );
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
+  Future<Map<String, dynamic>> selectActiveVoice(String voiceId) async {
+    final resp = await dio.post(
+      '/voices/select',
+      data: {'voice_id': voiceId},
+    );
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
+  Future<Map<String, dynamic>> cloneVoice({
+    required String name,
+    required bool consentConfirmed,
+    String? filePath,
+    String? audioUrl,
+    String? description,
+  }) async {
+    final map = <String, dynamic>{
+      'name': name,
+      'consent_confirmed': consentConfirmed.toString(),
+      'audio_url': ?audioUrl,
+      'description': ?description,
+    };
+    if (filePath != null && filePath.isNotEmpty) {
+      map['file'] = await MultipartFile.fromFile(filePath);
+    }
+    final form = FormData.fromMap(map);
+    final resp = await dio.post(
+      '/voices/clone',
+      data: form,
+      options: Options(receiveTimeout: const Duration(minutes: 2)),
+    );
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
+  Future<Uint8List> fetchVoicePreviewBytes(String voiceId) async {
+    final resp = await dio.post<List<int>>(
+      '/voices/$voiceId/preview',
+      options: Options(
+        responseType: ResponseType.bytes,
+        receiveTimeout: const Duration(seconds: 45),
+      ),
+    );
+    return Uint8List.fromList(resp.data ?? const <int>[]);
+  }
+
+  Future<Map<String, dynamic>> deleteClonedVoice(String profileId) async {
+    final resp = await dio.delete('/voices/$profileId');
     return Map<String, dynamic>.from(resp.data as Map);
   }
 

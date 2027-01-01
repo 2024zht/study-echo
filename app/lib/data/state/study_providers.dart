@@ -87,41 +87,96 @@ List<StudyItemModel> buildSeedStudyItems() => [
       ),
     ];
 
+/// Shared helper to normalize objective answers (`"A"`, `"A. 正确"`, `"ABDE"`, `"正确"`, etc.)
+/// into a canonical sorted set of uppercase option letters.
+Set<String> parseObjectiveAnswerLetters(String? raw) {
+  if (raw == null) return const {};
+  final s = raw.trim().toUpperCase();
+  if (s.isEmpty) return const {};
+  if (s == 'TRUE' || s == 'T' || s == '对' || s == '正确' || s == '√') {
+    return {'A'};
+  }
+  if (s == 'FALSE' || s == 'F' || s == '错' || s == '错误' || s == '×') {
+    return {'B'};
+  }
+  // Option label form e.g. "A. 坚持与时俱进" or "B、错误"
+  final singleOpt = RegExp(r'^([A-J])[\.\、\s]');
+  final m = singleOpt.firstMatch(s);
+  if (m != null) return {m.group(1)!};
+  // Pure letter string or comma-separated letters e.g. "ABDE" / "A, B, D"
+  final compact = s.replaceAll(RegExp(r'[\s,，、；;]+'), '');
+  if (compact.isNotEmpty && RegExp(r'^[A-J]+$').hasMatch(compact)) {
+    return compact.split('').toSet();
+  }
+  // Fallback: extract leading letter if present
+  if (RegExp(r'^[A-J]$').hasMatch(s[0])) return {s[0]};
+  return {s};
+}
+
+String formatLetterSet(Set<String> letters) {
+  final sorted = letters.toList()..sort();
+  return sorted.join();
+}
+
 /// Centralized Practice Session state kept OUTSIDE the widget tree so
 /// rotating, split-screening, or resizing NEVER loses unsaved choices,
 /// draft text, or reveals the explanation pane early (A08!).
 class PracticeSessionState {
   final String? activeItemId;
   final String? selectedOption;
+  final Set<String> selectedOptions;
   final String draftText;
   final bool submitted;
   final bool? lastIsCorrect;
   final bool explanationUnlocked;
+  final bool usedAiReference;
+  final String? submittedLetters;
+  final String? correctLetters;
+  final String? gradingFeedback;
 
   const PracticeSessionState({
     this.activeItemId,
     this.selectedOption,
+    this.selectedOptions = const {},
     this.draftText = '',
     this.submitted = false,
     this.lastIsCorrect,
     this.explanationUnlocked = false,
+    this.usedAiReference = false,
+    this.submittedLetters,
+    this.correctLetters,
+    this.gradingFeedback,
   });
+
+  bool get hasSelection =>
+      selectedOptions.isNotEmpty ||
+      (selectedOption != null && selectedOption!.isNotEmpty);
 
   PracticeSessionState copyWith({
     String? activeItemId,
     String? selectedOption,
+    Set<String>? selectedOptions,
     String? draftText,
     bool? submitted,
     bool? lastIsCorrect,
     bool? explanationUnlocked,
+    bool? usedAiReference,
+    String? submittedLetters,
+    String? correctLetters,
+    String? gradingFeedback,
   }) =>
       PracticeSessionState(
         activeItemId: activeItemId ?? this.activeItemId,
         selectedOption: selectedOption ?? this.selectedOption,
+        selectedOptions: selectedOptions ?? this.selectedOptions,
         draftText: draftText ?? this.draftText,
         submitted: submitted ?? this.submitted,
         lastIsCorrect: lastIsCorrect ?? this.lastIsCorrect,
         explanationUnlocked: explanationUnlocked ?? this.explanationUnlocked,
+        usedAiReference: usedAiReference ?? this.usedAiReference,
+        submittedLetters: submittedLetters ?? this.submittedLetters,
+        correctLetters: correctLetters ?? this.correctLetters,
+        gradingFeedback: gradingFeedback ?? this.gradingFeedback,
       );
 }
 
@@ -136,7 +191,28 @@ class PracticeSessionNotifier extends Notifier<PracticeSessionState> {
 
   void chooseOption(String option) {
     if (state.submitted) return;
-    state = state.copyWith(selectedOption: option);
+    state = state.copyWith(
+      selectedOption: option,
+      selectedOptions: {option},
+    );
+  }
+
+  void toggleOption(String option, {required bool isMulti}) {
+    if (state.submitted) return;
+    if (!isMulti) {
+      chooseOption(option);
+      return;
+    }
+    final next = {...state.selectedOptions};
+    if (next.contains(option)) {
+      next.remove(option);
+    } else {
+      next.add(option);
+    }
+    state = state.copyWith(
+      selectedOptions: next,
+      selectedOption: next.isEmpty ? '' : next.first,
+    );
   }
 
   void updateDraft(String text) {
@@ -144,15 +220,68 @@ class PracticeSessionNotifier extends Notifier<PracticeSessionState> {
   }
 
   void submitObjective(StudyItemModel item) {
-    if (item.confirmedAnswer == null || item.confirmedAnswer!.isEmpty) return;
-    final picked = (state.selectedOption ?? '').trim();
-    final normPicked = picked.isNotEmpty ? picked[0].toUpperCase() : '';
-    final normAns = item.confirmedAnswer!.trim().toUpperCase();
-    final ok = normPicked == normAns || picked == item.confirmedAnswer;
+    final hasConfirmed =
+        item.confirmedAnswer != null && item.confirmedAnswer!.trim().isNotEmpty;
+    final refRaw = hasConfirmed
+        ? item.confirmedAnswer!.trim()
+        : (item.aiSuggestedAnswer?.trim() ?? '');
+
+    final chosenList = state.selectedOptions.isNotEmpty
+        ? state.selectedOptions
+        : (state.selectedOption != null && state.selectedOption!.isNotEmpty
+            ? {state.selectedOption!}
+            : <String>{});
+    final pickedLetters = <String>{};
+    for (final opt in chosenList) {
+      pickedLetters.addAll(parseObjectiveAnswerLetters(opt));
+    }
+    final pickedStr = formatLetterSet(pickedLetters);
+
+    if (refRaw.isEmpty) {
+      state = state.copyWith(
+        submitted: true,
+        lastIsCorrect: null,
+        explanationUnlocked: true,
+        usedAiReference: false,
+        submittedLetters: pickedStr,
+        correctLetters: '',
+        gradingFeedback: '本题暂无参考答案，已解锁解析供自行核对。',
+      );
+      return;
+    }
+
+    final correctSet = parseObjectiveAnswerLetters(refRaw);
+    final correctStr = formatLetterSet(correctSet);
+    final ok = pickedLetters.isNotEmpty &&
+        pickedLetters.length == correctSet.length &&
+        pickedLetters.containsAll(correctSet);
+
+    String feedback;
+    if (ok) {
+      feedback = '回答正确（$pickedStr）';
+    } else {
+      final missed = (correctSet.difference(pickedLetters).toList()..sort()).join();
+      final extra = (pickedLetters.difference(correctSet).toList()..sort()).join();
+      if (correctSet.length > 1) {
+        final parts = <String>[];
+        if (missed.isNotEmpty) parts.add('漏选 $missed');
+        if (extra.isNotEmpty) parts.add('错选 $extra');
+        feedback =
+            '你选了 ${pickedStr.isEmpty ? '（未选）' : pickedStr}，正确答案是 $correctStr${parts.isNotEmpty ? '（${parts.join('，')}）' : ''}';
+      } else {
+        feedback =
+            '你选了 ${pickedStr.isEmpty ? '（未选）' : pickedStr}，正确答案是 $correctStr';
+      }
+    }
+
     state = state.copyWith(
       submitted: true,
       lastIsCorrect: ok,
       explanationUnlocked: true,
+      usedAiReference: !hasConfirmed,
+      submittedLetters: pickedStr,
+      correctLetters: correctStr,
+      gradingFeedback: feedback,
     );
   }
 
@@ -191,6 +320,11 @@ class StudyState {
   final List<TextbookModel> textbooks;
   final String? activeTextbookId;
   final List<PdfAnnotationModel> annotations;
+  final List<Map<String, dynamic>> questionBanks;
+  final int questionBankTotalCount;
+  final String activeVoiceId;
+  final String activeVoiceName;
+  final bool dashscopeConfigured;
   final List<SyncConflictModel> conflicts;
   final String? continuityHint;
 
@@ -200,7 +334,7 @@ class StudyState {
     this.userId,
     this.currentAccountEmail = 'xiaolin@example.com',
     this.displayName = '小林',
-    this.serverBaseUrl = 'http://127.0.0.1:8000/api/v1',
+    this.serverBaseUrl = 'http://127.0.0.1:8008/api/v1',
     this.deviceId = 'local-device',
     this.syncState = SyncConnectionState.offline,
     this.pendingOutboxCount = 0,
@@ -218,6 +352,11 @@ class StudyState {
     this.textbooks = const [],
     this.activeTextbookId,
     this.annotations = const [],
+    this.questionBanks = const [],
+    this.questionBankTotalCount = 0,
+    this.activeVoiceId = 'longxiaochun_v2',
+    this.activeVoiceName = '龙小淳',
+    this.dashscopeConfigured = false,
     this.conflicts = const [],
     this.continuityHint,
   });
@@ -249,6 +388,11 @@ class StudyState {
     List<TextbookModel>? textbooks,
     String? activeTextbookId,
     List<PdfAnnotationModel>? annotations,
+    List<Map<String, dynamic>>? questionBanks,
+    int? questionBankTotalCount,
+    String? activeVoiceId,
+    String? activeVoiceName,
+    bool? dashscopeConfigured,
     List<SyncConflictModel>? conflicts,
     String? continuityHint,
     bool clearContinuity = false,
@@ -277,6 +421,12 @@ class StudyState {
         textbooks: textbooks ?? this.textbooks,
         activeTextbookId: activeTextbookId ?? this.activeTextbookId,
         annotations: annotations ?? this.annotations,
+        questionBanks: questionBanks ?? this.questionBanks,
+        questionBankTotalCount:
+            questionBankTotalCount ?? this.questionBankTotalCount,
+        activeVoiceId: activeVoiceId ?? this.activeVoiceId,
+        activeVoiceName: activeVoiceName ?? this.activeVoiceName,
+        dashscopeConfigured: dashscopeConfigured ?? this.dashscopeConfigured,
         conflicts: conflicts ?? this.conflicts,
         continuityHint:
             clearContinuity ? null : (continuityHint ?? this.continuityHint),
@@ -417,6 +567,66 @@ class StudyStoreNotifier extends Notifier<StudyState> {
     await _finishOnlineAuth(res, serverBaseUrl: serverBaseUrl, deviceId: devId);
   }
 
+  Future<void> devQuickLoginOnline({
+    required String serverBaseUrl,
+    String email = 'na@gmail.com',
+  }) async {
+    apiClient.updateBaseUrl(serverBaseUrl);
+    final devId = await _ensureDeviceId();
+    final res = await apiClient.devQuickLogin(
+      email: email,
+      deviceId: devId,
+      deviceName: defaultTargetPlatform.name,
+      platform: defaultTargetPlatform.name,
+    );
+    await _finishOnlineAuth(res, serverBaseUrl: serverBaseUrl, deviceId: devId);
+  }
+
+  /// Restores the last persisted online session; in debug builds, if the user
+  /// has not explicitly logged out, automatically signs into the local `test`
+  /// (`na@gmail.com`) account to avoid repetitive emulator typing.
+  Future<bool> restoreOrAutoLogin({required String defaultServerBaseUrl}) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedToken = prefs.getString('studyecho_session_token');
+      final savedServer =
+          prefs.getString('studyecho_session_server') ?? defaultServerBaseUrl;
+      final explicitLogout =
+          prefs.getBool('studyecho_explicit_logout') ?? false;
+
+      if (savedToken != null && savedToken.isNotEmpty) {
+        apiClient.updateBaseUrl(savedServer);
+        apiClient.setToken(savedToken);
+        try {
+          final meRes = await apiClient.getMe();
+          final user = Map<String, dynamic>.from(meRes['user'] as Map);
+          final devId = await _ensureDeviceId();
+          await _finishOnlineAuth(
+            {'access_token': savedToken, 'user': user},
+            serverBaseUrl: savedServer,
+            deviceId: devId,
+          );
+          return true;
+        } catch (_) {
+          apiClient.setToken(null);
+        }
+      }
+
+      if (kDebugMode && !explicitLogout) {
+        try {
+          await devQuickLoginOnline(
+            serverBaseUrl: defaultServerBaseUrl,
+            email: 'na@gmail.com',
+          );
+          return true;
+        } catch (_) {
+          return false;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
   Future<void> _finishOnlineAuth(
     Map<String, dynamic> authRes, {
     required String serverBaseUrl,
@@ -426,6 +636,13 @@ class StudyStoreNotifier extends Notifier<StudyState> {
     final user = Map<String, dynamic>.from(authRes['user'] as Map);
     final uid = user['id'].toString();
     apiClient.setToken(token);
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('studyecho_session_token', token);
+      await prefs.setString('studyecho_session_server', serverBaseUrl);
+      await prefs.setBool('studyecho_explicit_logout', false);
+    } catch (_) {}
 
     final storage = await ensureStorage();
     await syncCoordinator.openForUser(
@@ -497,6 +714,27 @@ class StudyStoreNotifier extends Notifier<StudyState> {
           .map((e) => TextbookModel.fromJson(Map<String, dynamic>.from(e)))
           .toList();
 
+      List<Map<String, dynamic>> remoteBanks = state.questionBanks;
+      int bankTotal = state.questionBankTotalCount;
+      try {
+        final bRes = await apiClient.listQuestionBanks();
+        remoteBanks = (bRes['banks'] as List<dynamic>? ?? [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        bankTotal = (bRes['total_questions'] as num?)?.toInt() ?? 0;
+      } catch (_) {}
+
+      String voiceId = state.activeVoiceId;
+      String voiceName = state.activeVoiceName;
+      bool dsConfigured = state.dashscopeConfigured;
+      try {
+        final vRes = await apiClient.listVoices();
+        voiceId = vRes['active_voice_id']?.toString() ?? voiceId;
+        voiceName = vRes['active_voice_name']?.toString() ?? voiceName;
+        dsConfigured = vRes['dashscope_configured'] == true;
+      } catch (_) {}
+
       final cRes = await apiClient.listConflicts();
       final remoteConflicts = (cRes['conflicts'] as List<dynamic>? ?? [])
           .whereType<Map>()
@@ -512,6 +750,11 @@ class StudyStoreNotifier extends Notifier<StudyState> {
         textbooks: remoteTbs,
         activeTextbookId:
             state.activeTextbookId ?? (remoteTbs.isNotEmpty ? remoteTbs.first.id : null),
+        questionBanks: remoteBanks,
+        questionBankTotalCount: bankTotal,
+        activeVoiceId: voiceId,
+        activeVoiceName: voiceName,
+        dashscopeConfigured: dsConfigured,
         conflicts: remoteConflicts,
         pendingOutboxCount: await syncCoordinator.pendingOutboxCount(),
         syncState: syncCoordinator.connectionState,
@@ -523,6 +766,11 @@ class StudyStoreNotifier extends Notifier<StudyState> {
 
   Future<void> logoutAndSwitchAccount({bool wipeCache = false}) async {
     apiClient.setToken(null);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('studyecho_session_token');
+      await prefs.setBool('studyecho_explicit_logout', true);
+    } catch (_) {}
     await syncCoordinator.closeSession(wipeUserData: wipeCache);
     state = _buildDemoState(authenticated: false, offlineDemo: false);
   }
@@ -573,16 +821,33 @@ class StudyStoreNotifier extends Notifier<StudyState> {
     required bool isCorrect,
     required String dateStr,
     bool isSkipped = false,
+    String? userAnswer,
   }) {
     if (state.isOnlineSession) {
       unawaited(
         apiClient
             .submitAttempt(
               studyItemId: item.id,
-              userAnswer: isCorrect ? item.confirmedAnswer : 'WRONG',
+              userAnswer: userAnswer ??
+                  (isCorrect
+                      ? (item.confirmedAnswer ?? item.aiSuggestedAnswer)
+                      : 'WRONG'),
               isSkipped: isSkipped,
+              selfRating: item.options.isEmpty
+                  ? (isCorrect ? 'mastered' : 'wrong')
+                  : null,
               deviceId: state.deviceId,
             )
+            .catchError((_) async {
+              // If backend blocks auto-grading (e.g. unconfirmed AI answer) and user got it wrong,
+              // still ensure it is persisted into the Mistake Book immediately!
+              if (!isSkipped && !isCorrect) {
+                try {
+                  await apiClient.addManualMistake(item.id);
+                } catch (_) {}
+              }
+              return <String, dynamic>{};
+            })
             .then((_) => refreshAllFromBackend())
             .catchError((_) {}),
       );
@@ -622,6 +887,27 @@ class StudyStoreNotifier extends Notifier<StudyState> {
       );
     }
     state = state.copyWith(mistakes: list);
+  }
+
+  void updateMistakeReasons(String mistakeId, List<String> reasons) {
+    final cleaned = reasons
+        .map((r) => r.trim())
+        .where((r) => r.isNotEmpty)
+        .toSet()
+        .toList();
+    state = state.copyWith(
+      mistakes: [
+        for (final m in state.mistakes)
+          m.id == mistakeId ? m.copyWith(mistakeReasons: cleaned) : m,
+      ],
+    );
+    if (state.isOnlineSession && !mistakeId.startsWith('mistake-')) {
+      unawaited(
+        apiClient
+            .patchMistake(mistakeId, {'mistake_reasons': cleaned})
+            .catchError((_) => <String, dynamic>{}),
+      );
+    }
   }
 
   void updateMistakeStatus(String mistakeId, MasteryStatus next) {
@@ -731,6 +1017,10 @@ class StudyStoreNotifier extends Notifier<StudyState> {
   void registerTextbook(TextbookModel tb) {
     final next = [tb, ...state.textbooks.where((t) => t.id != tb.id)];
     state = state.copyWith(textbooks: next, activeTextbookId: tb.id);
+  }
+
+  void selectTextbook(String textbookId) {
+    state = state.copyWith(activeTextbookId: textbookId);
   }
 
   void removeTextbookLocal(String textbookId) {

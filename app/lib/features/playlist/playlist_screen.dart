@@ -5,6 +5,7 @@ import 'package:studyecho_app/core/models/study_models.dart';
 import 'package:studyecho_app/core/ui/echo_ui.dart';
 import 'package:studyecho_app/data/state/study_providers.dart';
 import 'package:studyecho_app/features/playlist/bedtime_audio_engine.dart';
+import 'package:studyecho_app/features/voices/voice_studio_page.dart';
 
 /// Calm Midnight-Card Bedtime Audio Player & Preflight Queue (F03 / A04 / A05 / A11).
 class PlaylistScreen extends ConsumerWidget {
@@ -68,6 +69,41 @@ class PlaylistScreen extends ConsumerWidget {
                 ),
               ),
               const Spacer(),
+              EchoPressable(
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const VoiceStudioPage(),
+                  ),
+                ),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  margin: const EdgeInsets.only(right: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.record_voice_over_outlined,
+                        size: 13,
+                        color: Color(0xFFF2C97D),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        '音色：${store.activeVoiceName} ▾',
+                        style: const TextStyle(
+                          color: Color(0xFFF2F0EA),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
               Text(
                 audioState.sleepTimerRemainingSec > 0
                     ? '定时 ${_formatTimer(audioState.sleepTimerRemainingSec)}'

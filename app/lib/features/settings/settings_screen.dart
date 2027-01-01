@@ -4,6 +4,7 @@ import 'package:studyecho_app/core/ui/echo_ui.dart';
 import 'package:studyecho_app/data/state/study_providers.dart';
 import 'package:studyecho_app/data/sync/sync_coordinator.dart';
 import 'package:studyecho_app/features/playlist/bedtime_audio_engine.dart';
+import 'package:studyecho_app/features/voices/voice_studio_page.dart';
 
 /// Apple Settings-inspired Account, Sync, Dual-Version Conflict & Privacy Center (F05 / A07 / A12).
 class SettingsScreen extends ConsumerWidget {
@@ -215,6 +216,25 @@ class SettingsScreen extends ConsumerWidget {
           child: Column(
             children: [
               if (store.isOnlineSession) ...[
+                _SettingsRow(
+                  icon: Icons.record_voice_over_outlined,
+                  iconBg: pal.amberBg,
+                  iconFg: pal.amberFg,
+                  title: '语音音色与声音克隆（阿里云 CosyVoice v2）',
+                  subtitle: store.dashscopeConfigured
+                      ? '当前音色：${store.activeVoiceName} · 阿里云 API 已启用'
+                      : '当前音色：${store.activeVoiceName} · 点击填入阿里云 API Key 并复刻声线',
+                  trailing: EchoSecondaryButton(
+                    label: '管理',
+                    height: 32,
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const VoiceStudioPage(),
+                      ),
+                    ),
+                  ),
+                ),
+                Divider(height: 1, indent: 56, color: pal.border),
                 _SettingsRow(
                   icon: Icons.sync_rounded,
                   iconBg: pal.sageBg,

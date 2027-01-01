@@ -2,19 +2,38 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:studyecho_app/core/layout/adaptive_scaffold.dart';
 import 'package:studyecho_app/core/models/study_models.dart';
+import 'package:studyecho_app/core/ui/echo_scratchpad.dart';
 import 'package:studyecho_app/core/ui/echo_ui.dart';
 import 'package:studyecho_app/data/state/study_providers.dart';
 
 /// Calm Exam-Paper Adaptive Mistake Book & Blind Redo View (F02 / F06 / A03 / A08).
 /// Invariant preserved: even on Expanded wide screens, Key('explanation_locked_card')
 /// stays locked until submission; Key('redo_draft_field') preserves draft across resizes.
-class MistakesAdaptiveView extends ConsumerWidget {
+class MistakesAdaptiveView extends ConsumerStatefulWidget {
   final String? initialItemId;
 
   const MistakesAdaptiveView({super.key, this.initialItemId});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<MistakesAdaptiveView> createState() =>
+      _MistakesAdaptiveViewState();
+}
+
+class _MistakesAdaptiveViewState extends ConsumerState<MistakesAdaptiveView> {
+  void _openScratchpad(
+    BuildContext context,
+    List<MistakeEntryModel> mistakes, {
+    String? initialItemId,
+  }) {
+    openFullScreenScratchpad(
+      context: context,
+      availableQuestions: mistakes.map((m) => m.item).toList(),
+      initialSelectedId: initialItemId,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final store = ref.watch(studyStoreProvider);
     final session = ref.watch(practiceSessionProvider);
     final width = MediaQuery.sizeOf(context).width;
@@ -22,9 +41,9 @@ class MistakesAdaptiveView extends ConsumerWidget {
     final pal = EchoPalette.of(context);
 
     final activeMistake = store.mistakes.where((m) {
-      final target = initialItemId ?? session.activeItemId;
-      return target != null && m.studyItemId == target;
-    }).firstOrNull ??
+          final target = widget.initialItemId ?? session.activeItemId;
+          return target != null && m.studyItemId == target;
+        }).firstOrNull ??
         (store.mistakes.isNotEmpty ? store.mistakes.first : null);
 
     if (activeMistake == null) {
@@ -41,17 +60,24 @@ class MistakesAdaptiveView extends ConsumerWidget {
       );
     }
 
-    final redoPane = _RedoQuestionPane(mistake: activeMistake);
+    final redoPane = _RedoQuestionPane(
+      mistake: activeMistake,
+      onOpenScratchpad: () => openFullScreenScratchpad(
+        context: context,
+        availableQuestions: [activeMistake.item],
+        initialSelectedId: activeMistake.studyItemId,
+      ),
+    );
     final explanationPane = _ExplanationPane(
       mistake: activeMistake,
       unlocked: session.explanationUnlocked &&
           session.activeItemId == activeMistake.studyItemId,
-      lastIsCorrect: session.lastIsCorrect,
+      session: session,
     );
 
-    // Compact (<600): Horizontal sleek question selector strip + full exam card
+    Widget content;
     if (sizeClass == WindowSizeClass.compact) {
-      return Column(
+      content = Column(
         children: [
           if (store.mistakes.length > 1)
             SizedBox(
@@ -106,59 +132,95 @@ class MistakesAdaptiveView extends ConsumerWidget {
           ),
         ],
       );
-    }
+    } else {
+      final listPane = _MistakeSidebarList(
+        mistakes: store.mistakes,
+        selectedItemId: activeMistake.studyItemId,
+        onSelect: (m) => ref
+            .read(practiceSessionProvider.notifier)
+            .selectItem(m.studyItemId),
+      );
 
-    final listPane = _MistakeSidebarList(
-      mistakes: store.mistakes,
-      selectedItemId: activeMistake.studyItemId,
-      onSelect: (m) =>
-          ref.read(practiceSessionProvider.notifier).selectItem(m.studyItemId),
-    );
-
-    if (sizeClass == WindowSizeClass.medium) {
-      return Row(
-        children: [
-          Expanded(flex: 38, child: listPane),
-          VerticalDivider(width: 1, color: pal.border),
-          Expanded(
-            flex: 62,
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  redoPane,
-                  const SizedBox(height: 16),
-                  explanationPane,
-                ],
+      if (sizeClass == WindowSizeClass.medium) {
+        content = Row(
+          children: [
+            Expanded(flex: 38, child: listPane),
+            VerticalDivider(width: 1, color: pal.border),
+            Expanded(
+              flex: 62,
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    redoPane,
+                    const SizedBox(height: 16),
+                    explanationPane,
+                  ],
+                ),
               ),
             ),
-          ),
-        ],
-      );
+          ],
+        );
+      } else {
+        content = Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(flex: 26, child: listPane),
+            VerticalDivider(width: 1, color: pal.border),
+            Expanded(
+              flex: 42,
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(22),
+                child: redoPane,
+              ),
+            ),
+            VerticalDivider(width: 1, color: pal.border),
+            Expanded(
+              flex: 32,
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(22),
+                child: explanationPane,
+              ),
+            ),
+          ],
+        );
+      }
     }
 
-    // Expanded (>=840): 3-pane (List | Question Redo | Locked Explanation)
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Column(
       children: [
-        Expanded(flex: 28, child: listPane),
-        VerticalDivider(width: 1, color: pal.border),
-        Expanded(
-          flex: 42,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(22),
-            child: redoPane,
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          decoration: BoxDecoration(
+            color: pal.canvas,
+            border: Border(bottom: BorderSide(color: pal.border)),
+          ),
+          child: Row(
+            children: [
+              Text(
+                '共 ${store.mistakes.length} 道错题',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: pal.inkSecondary,
+                ),
+              ),
+              const Spacer(),
+              EchoSecondaryButton(
+                label: '全屏草稿纸',
+                icon: Icons.draw_outlined,
+                height: 32,
+                onPressed: () => _openScratchpad(
+                  context,
+                  store.mistakes,
+                  initialItemId: activeMistake.studyItemId,
+                ),
+              ),
+            ],
           ),
         ),
-        VerticalDivider(width: 1, color: pal.border),
-        Expanded(
-          flex: 30,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
-            child: explanationPane,
-          ),
-        ),
+        Expanded(child: content),
       ],
     );
   }
@@ -166,7 +228,7 @@ class MistakesAdaptiveView extends ConsumerWidget {
 
 class _MistakeSidebarList extends StatelessWidget {
   final List<MistakeEntryModel> mistakes;
-  final String? selectedItemId;
+  final String selectedItemId;
   final ValueChanged<MistakeEntryModel> onSelect;
 
   const _MistakeSidebarList({
@@ -185,41 +247,58 @@ class _MistakeSidebarList extends StatelessWidget {
       itemBuilder: (ctx, i) {
         final m = mistakes[i];
         final selected = m.studyItemId == selectedItemId;
-        return EchoSurface(
+        final tone = switch (m.masteryStatus) {
+          MasteryStatus.toCorrect => EchoTagTone.terracotta,
+          MasteryStatus.toConsolidate => EchoTagTone.amber,
+          MasteryStatus.mastered => EchoTagTone.sage,
+        };
+        return EchoPressable(
           onTap: () => onSelect(m),
-          color: selected ? pal.surface : pal.canvas,
-          borderColor: selected ? pal.ink : pal.border,
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  EchoTag(
-                    label: '错 ${m.errorCount} 次',
-                    tone: EchoTagTone.terracotta,
-                  ),
-                  const SizedBox(width: 6),
-                  EchoTag(
-                    label: MistakeEntryModel.statusLabel(m.masteryStatus),
-                    tone: m.masteryStatus == MasteryStatus.mastered
-                        ? EchoTagTone.sage
-                        : EchoTagTone.amber,
-                  ),
-                ],
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            padding: const EdgeInsets.all(13),
+            decoration: BoxDecoration(
+              color: selected ? pal.surface : Colors.transparent,
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: selected ? pal.ink : pal.border,
+                width: selected ? 1.3 : 1,
               ),
-              const SizedBox(height: 8),
-              Text(
-                m.item.title ?? m.item.stem,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: pal.ink,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    EchoTag(
+                      label: MistakeEntryModel.statusLabel(m.masteryStatus),
+                      tone: tone,
+                    ),
+                    const Spacer(),
+                    Text(
+                      '错 ${m.errorCount} 次',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: pal.inkMuted,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-            ],
+                const SizedBox(height: 7),
+                Text(
+                  m.item.title ?? m.item.stem,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: pal.ink,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -229,8 +308,12 @@ class _MistakeSidebarList extends StatelessWidget {
 
 class _RedoQuestionPane extends ConsumerStatefulWidget {
   final MistakeEntryModel mistake;
+  final VoidCallback onOpenScratchpad;
 
-  const _RedoQuestionPane({required this.mistake});
+  const _RedoQuestionPane({
+    required this.mistake,
+    required this.onOpenScratchpad,
+  });
 
   @override
   ConsumerState<_RedoQuestionPane> createState() => _RedoQuestionPaneState();
@@ -267,33 +350,61 @@ class _RedoQuestionPaneState extends ConsumerState<_RedoQuestionPane> {
       });
     }
 
+    final refAns = item.confirmedAnswer ?? item.aiSuggestedAnswer;
+    final correctLetters = parseObjectiveAnswerLetters(refAns);
+    final isMulti = item.questionType == 'multi' || correctLetters.length > 1;
+    final isShort = item.options.isEmpty;
+
     return EchoSurface(
       padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (item.subject != null)
-                EchoTag(label: item.subject!, tone: EchoTagTone.slate),
-              EchoTag(
-                label: '累计错 ${widget.mistake.errorCount} 次',
-                tone: EchoTagTone.terracotta,
-              ),
-              EchoTag(
-                label: MistakeEntryModel.statusLabel(widget.mistake.masteryStatus),
-                tone: widget.mistake.masteryStatus == MasteryStatus.mastered
-                    ? EchoTagTone.sage
-                    : EchoTagTone.amber,
-              ),
-              if (widget.mistake.suggestedMastered)
-                const EchoTag(
-                  label: '连续两日独立答对 · 建议标为已掌握',
-                  tone: EchoTagTone.sage,
-                  icon: Icons.auto_awesome,
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    if (item.subject != null)
+                      EchoTag(label: item.subject!, tone: EchoTagTone.slate),
+                    EchoTag(
+                      label: isMulti
+                          ? '多选题'
+                          : (item.questionType == 'judge'
+                              ? '判断题'
+                              : (isShort ? '简答题' : '单选题')),
+                      tone: EchoTagTone.neutral,
+                    ),
+                    EchoTag(
+                      label: '累计错 ${widget.mistake.errorCount} 次',
+                      tone: EchoTagTone.terracotta,
+                    ),
+                    EchoTag(
+                      label: MistakeEntryModel.statusLabel(
+                          widget.mistake.masteryStatus),
+                      tone: widget.mistake.masteryStatus == MasteryStatus.mastered
+                          ? EchoTagTone.sage
+                          : EchoTagTone.amber,
+                    ),
+                    if (widget.mistake.suggestedMastered)
+                      const EchoTag(
+                        label: '连续两日独立答对 · 建议标为已掌握',
+                        tone: EchoTagTone.sage,
+                        icon: Icons.auto_awesome,
+                      ),
+                  ],
                 ),
+              ),
+              const SizedBox(width: 8),
+              EchoSecondaryButton(
+                label: '草稿纸',
+                icon: Icons.draw_outlined,
+                height: 32,
+                onPressed: widget.onOpenScratchpad,
+              ),
             ],
           ),
           const SizedBox(height: 16),
@@ -306,14 +417,28 @@ class _RedoQuestionPaneState extends ConsumerState<_RedoQuestionPane> {
               height: 1.65,
             ),
           ),
-          const SizedBox(height: 18),
+          if (isMulti) ...[
+            const SizedBox(height: 6),
+            Text(
+              '本题为多项选择题，可勾选多个选项后提交。',
+              style: TextStyle(fontSize: 12, color: pal.inkMuted),
+            ),
+          ],
+          const SizedBox(height: 16),
           if (item.options.isNotEmpty)
             for (final opt in item.options) ...[
               _OptionTile(
                 text: opt,
-                selected: session.selectedOption == opt,
+                isMulti: isMulti,
+                selected: session.selectedOptions.contains(opt) ||
+                    session.selectedOption == opt,
+                submitted: session.submitted,
+                isCorrectOption: session.submitted &&
+                    correctLetters.containsAll(parseObjectiveAnswerLetters(opt)) &&
+                    parseObjectiveAnswerLetters(opt).isNotEmpty,
                 disabled: session.submitted,
-                onTap: () => sessionNotifier.chooseOption(opt),
+                onTap: () =>
+                    sessionNotifier.toggleOption(opt, isMulti: isMulti),
               ),
               const SizedBox(height: 10),
             ],
@@ -335,19 +460,24 @@ class _RedoQuestionPaneState extends ConsumerState<_RedoQuestionPane> {
                 child: EchoPrimaryButton(
                   label: session.submitted ? '已提交' : '提交作答',
                   fullWidth: true,
-                  onPressed: session.selectedOption == null || session.submitted
-                      ? null
-                      : () {
-                          sessionNotifier.submitObjective(item);
-                          final after = ref.read(practiceSessionProvider);
-                          final today =
-                              DateTime.now().toIso8601String().substring(0, 10);
-                          storeNotifier.recordAttemptResult(
-                            item: item,
-                            isCorrect: after.lastIsCorrect ?? false,
-                            dateStr: today,
-                          );
-                        },
+                  onPressed:
+                      ((!isShort && !session.hasSelection) || session.submitted)
+                          ? null
+                          : () {
+                              sessionNotifier.submitObjective(item);
+                              final after = ref.read(practiceSessionProvider);
+                              if (after.lastIsCorrect != null) {
+                                final today = DateTime.now()
+                                    .toIso8601String()
+                                    .substring(0, 10);
+                                storeNotifier.recordAttemptResult(
+                                  item: item,
+                                  isCorrect: after.lastIsCorrect!,
+                                  dateStr: today,
+                                  userAnswer: after.submittedLetters,
+                                );
+                              }
+                            },
                 ),
               ),
               const SizedBox(width: 10),
@@ -399,13 +529,19 @@ class _RedoQuestionPaneState extends ConsumerState<_RedoQuestionPane> {
 
 class _OptionTile extends StatelessWidget {
   final String text;
+  final bool isMulti;
   final bool selected;
+  final bool submitted;
+  final bool isCorrectOption;
   final bool disabled;
   final VoidCallback onTap;
 
   const _OptionTile({
     required this.text,
+    required this.isMulti,
     required this.selected,
+    required this.submitted,
+    required this.isCorrectOption,
     required this.disabled,
     required this.onTap,
   });
@@ -414,17 +550,30 @@ class _OptionTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final pal = EchoPalette.of(context);
     final letter = text.isNotEmpty ? text[0] : '•';
+
+    Color bg = selected ? pal.surfaceMuted : pal.canvas;
+    Color border = selected ? pal.ink : pal.border;
+    if (submitted) {
+      if (isCorrectOption) {
+        bg = pal.sageBg;
+        border = pal.sageFg;
+      } else if (selected && !isCorrectOption) {
+        bg = pal.terracottaBg;
+        border = pal.terracottaFg;
+      }
+    }
+
     return EchoPressable(
       onTap: disabled ? null : onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 140),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
         decoration: BoxDecoration(
-          color: selected ? pal.surfaceMuted : pal.canvas,
+          color: bg,
           borderRadius: BorderRadius.circular(11),
           border: Border.all(
-            color: selected ? pal.ink : pal.border,
-            width: selected ? 1.5 : 1,
+            color: border,
+            width: (selected || (submitted && isCorrectOption)) ? 1.5 : 1,
           ),
         ),
         child: Row(
@@ -434,16 +583,28 @@ class _OptionTile extends StatelessWidget {
               height: 26,
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: selected ? pal.ctaBg : pal.surface,
-                shape: BoxShape.circle,
-                border: Border.all(color: selected ? pal.ctaBg : pal.border),
+                color: submitted && isCorrectOption
+                    ? pal.sageFg
+                    : (submitted && selected && !isCorrectOption
+                        ? pal.terracottaFg
+                        : (selected ? pal.ctaBg : pal.surface)),
+                borderRadius: isMulti
+                    ? BorderRadius.circular(7)
+                    : BorderRadius.circular(13),
+                border: Border.all(
+                  color: selected || (submitted && isCorrectOption)
+                      ? Colors.transparent
+                      : pal.border,
+                ),
               ),
               child: Text(
                 letter,
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w700,
-                  color: selected ? pal.ctaFg : pal.inkSecondary,
+                  color: (selected || (submitted && isCorrectOption))
+                      ? Colors.white
+                      : pal.inkSecondary,
                 ),
               ),
             ),
@@ -458,6 +619,10 @@ class _OptionTile extends StatelessWidget {
                 ),
               ),
             ),
+            if (submitted && isCorrectOption)
+              Icon(Icons.check_circle_rounded, size: 18, color: pal.sageFg)
+            else if (submitted && selected && !isCorrectOption)
+              Icon(Icons.cancel_rounded, size: 18, color: pal.terracottaFg),
           ],
         ),
       ),
@@ -466,20 +631,41 @@ class _OptionTile extends StatelessWidget {
 }
 
 class _ExplanationPane extends ConsumerWidget {
+  static const _presetReasons = [
+    '概念混淆',
+    '审题失误',
+    '记忆偏差',
+    '多选漏选',
+    '粗心大意',
+  ];
+
   final MistakeEntryModel mistake;
   final bool unlocked;
-  final bool? lastIsCorrect;
+  final PracticeSessionState session;
 
   const _ExplanationPane({
     required this.mistake,
     required this.unlocked,
-    this.lastIsCorrect,
+    required this.session,
   });
+
+  Future<void> _addCustomReason(BuildContext context, WidgetRef ref) async {
+    final text = await showDialog<String>(
+      context: context,
+      builder: (_) => const _CustomReasonDialog(),
+    );
+    if (text == null || text.isEmpty) return;
+    ref.read(studyStoreProvider.notifier).updateMistakeReasons(
+      mistake.id,
+      [...mistake.mistakeReasons, text],
+    );
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final notifier = ref.read(studyStoreProvider.notifier);
     final pal = EchoPalette.of(context);
+    final item = mistake.item;
 
     if (!unlocked) {
       return EchoSurface(
@@ -497,7 +683,8 @@ class _ExplanationPane extends ConsumerWidget {
                 borderRadius: BorderRadius.circular(11),
                 border: Border.all(color: pal.border),
               ),
-              child: Icon(Icons.lock_outline_rounded, size: 20, color: pal.inkSecondary),
+              child: Icon(Icons.lock_outline_rounded,
+                  size: 20, color: pal.inkSecondary),
             ),
             const SizedBox(height: 12),
             Text(
@@ -510,7 +697,7 @@ class _ExplanationPane extends ConsumerWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              '独立提交作答后立即解锁参考答案与解析，宽屏下同样严格防泄题。',
+              '独立提交作答后立即解锁参考答案、错因对比与解析，宽屏下同样严格防泄题。',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 12.5,
@@ -523,7 +710,11 @@ class _ExplanationPane extends ConsumerWidget {
       );
     }
 
-    final ok = lastIsCorrect == true;
+    final ok = session.lastIsCorrect == true;
+    final refAns = item.confirmedAnswer ?? item.aiSuggestedAnswer ?? '待补';
+    final feedbackLine = session.gradingFeedback ??
+        (ok ? '回答正确 · 参考答案：$refAns' : '回答有误 · 参考答案：$refAns');
+
     return EchoSurface(
       key: const Key('explanation_unlocked_card'),
       padding: const EdgeInsets.all(20),
@@ -531,12 +722,13 @@ class _ExplanationPane extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
               color: ok ? pal.sageBg : pal.terracottaBg,
               borderRadius: BorderRadius.circular(9),
             ),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Icon(
                   ok ? Icons.check_circle_outline : Icons.highlight_off_rounded,
@@ -544,22 +736,67 @@ class _ExplanationPane extends ConsumerWidget {
                   color: ok ? pal.sageFg : pal.terracottaFg,
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  ok
-                      ? '回答正确 · 参考答案：${mistake.item.confirmedAnswer ?? '待补'}'
-                      : '再巩固一次 · 参考答案：${mistake.item.confirmedAnswer ?? '待补'}',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: ok ? pal.sageFg : pal.terracottaFg,
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        feedbackLine,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: ok ? pal.sageFg : pal.terracottaFg,
+                          height: 1.4,
+                        ),
+                      ),
+                      if (session.usedAiReference &&
+                          item.confirmedAnswer == null) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            const EchoTag(
+                              label: 'AI 参考答案',
+                              tone: EchoTagTone.amber,
+                            ),
+                            const SizedBox(width: 8),
+                            EchoPressable(
+                              onTap: () {
+                                final ans = item.aiSuggestedAnswer;
+                                if (ans == null || ans.isEmpty) return;
+                                notifier.updateItem(
+                                  item.copyWith(
+                                    confirmedAnswer: ans,
+                                    version: item.version + 1,
+                                  ),
+                                );
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('已确认为标准答案。'),
+                                  ),
+                                );
+                              },
+                              child: Text(
+                                '确认为标准答案 ✓',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: pal.ink,
+                                  decoration: TextDecoration.underline,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
           Text(
-            '题目解析',
+            '错误原因与解析',
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w700,
@@ -569,19 +806,85 @@ class _ExplanationPane extends ConsumerWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            mistake.item.explanation ?? '暂无解析',
-            style: TextStyle(fontSize: 14.5, color: pal.ink, height: 1.6),
+            (item.explanation != null && item.explanation!.trim().isNotEmpty)
+                ? item.explanation!
+                : '正确答案是 $refAns。建议对照教材原句重点辨析干扰项差异。',
+            style: TextStyle(fontSize: 14.5, color: pal.ink, height: 1.65),
           ),
-          if (mistake.mistakeReasons.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 6,
-              children: [
-                for (final r in mistake.mistakeReasons)
-                  EchoTag(label: '错因：$r', tone: EchoTagTone.neutral),
-              ],
+          const SizedBox(height: 14),
+          Text(
+            '标记本题错因（点击即可保存）',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: pal.inkMuted,
             ),
-          ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final reason in {
+                ..._presetReasons,
+                ...mistake.mistakeReasons,
+              })
+                EchoPressable(
+                  onTap: () {
+                    final next = [...mistake.mistakeReasons];
+                    if (next.contains(reason)) {
+                      next.remove(reason);
+                    } else {
+                      next.add(reason);
+                    }
+                    notifier.updateMistakeReasons(mistake.id, next);
+                  },
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: mistake.mistakeReasons.contains(reason)
+                          ? pal.terracottaBg
+                          : pal.surfaceMuted,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: mistake.mistakeReasons.contains(reason)
+                            ? pal.terracottaFg
+                            : pal.border,
+                      ),
+                    ),
+                    child: Text(
+                      reason,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: mistake.mistakeReasons.contains(reason)
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: mistake.mistakeReasons.contains(reason)
+                            ? pal.terracottaFg
+                            : pal.inkSecondary,
+                      ),
+                    ),
+                  ),
+                ),
+              EchoPressable(
+                onTap: () => _addCustomReason(context, ref),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: pal.surface,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: pal.border),
+                  ),
+                  child: Text(
+                    '+ 自定义错因',
+                    style: TextStyle(fontSize: 12, color: pal.inkSecondary),
+                  ),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 16),
           Divider(color: pal.border),
           const SizedBox(height: 14),
@@ -609,6 +912,50 @@ class _ExplanationPane extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _CustomReasonDialog extends StatefulWidget {
+  const _CustomReasonDialog();
+
+  @override
+  State<_CustomReasonDialog> createState() => _CustomReasonDialogState();
+}
+
+class _CustomReasonDialogState extends State<_CustomReasonDialog> {
+  final _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('添加自定义错因'),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        decoration: const InputDecoration(
+          labelText: '错因关键词',
+          hintText: '例如：时间节点记混、否定词看漏',
+        ),
+        onSubmitted: (v) => Navigator.of(context).pop(v.trim()),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        EchoPrimaryButton(
+          label: '保存',
+          height: 36,
+          onPressed: () => Navigator.of(context).pop(_ctrl.text.trim()),
+        ),
+      ],
     );
   }
 }
