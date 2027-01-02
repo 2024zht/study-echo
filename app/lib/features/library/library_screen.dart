@@ -6,6 +6,7 @@ import 'package:studyecho_app/core/ui/echo_ui.dart';
 import 'package:studyecho_app/data/state/study_providers.dart';
 import 'package:studyecho_app/features/capture/quick_add_sheet.dart';
 import 'package:studyecho_app/features/library/bank_quiz_screen.dart';
+import 'package:studyecho_app/features/library/cloze_study_sheet.dart';
 import 'package:studyecho_app/features/mistakes/mistakes_screen.dart';
 
 class LibraryScreen extends ConsumerStatefulWidget {
@@ -659,6 +660,39 @@ class _ItemListView extends ConsumerWidget {
                   else
                     const EchoTag(label: '已归档', tone: EchoTagTone.sage),
                   const Spacer(),
+                  EchoPressable(
+                    onTap: () => showClozeStudySheet(ctx, ref, it),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: pal.amberBg,
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.auto_fix_high_rounded,
+                            size: 13.5,
+                            color: pal.amberFg,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            '挖空背诵',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: pal.amberFg,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
                   EchoPressable(
                     onTap: () => onTap(it),
                     child: Container(
