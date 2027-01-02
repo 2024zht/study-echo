@@ -7,6 +7,7 @@ from app.api.v1 import (
     assets,
     auth,
     fsrs,
+    ink_eraser,
     items,
     mistakes,
     playlists,
@@ -57,6 +58,7 @@ def create_app() -> FastAPI:
     for router in (
         auth.router,
         assets.router,
+        ink_eraser.router,
         items.router,
         mistakes.router,
         today.router,

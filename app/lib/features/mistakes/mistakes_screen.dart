@@ -1,7 +1,10 @@
+import 'dart:typed_data';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:studyecho_app/core/layout/adaptive_scaffold.dart';
 import 'package:studyecho_app/core/models/study_models.dart';
+import 'package:studyecho_app/core/network/ink_eraser_api.dart';
 import 'package:studyecho_app/core/ui/echo_math_text.dart';
 import 'package:studyecho_app/core/ui/echo_scratchpad.dart';
 import 'package:studyecho_app/core/ui/echo_ui.dart';
@@ -480,6 +483,10 @@ class _RedoQuestionPane extends ConsumerStatefulWidget {
 
 class _RedoQuestionPaneState extends ConsumerState<_RedoQuestionPane> {
   late final TextEditingController _draftCtrl;
+  bool _showCleanCrop = false;
+  bool _loadingCleanCrop = false;
+  Uint8List? _cleanCropBytes;
+  String? _cleanCropError;
 
   @override
   void initState() {
@@ -487,6 +494,54 @@ class _RedoQuestionPaneState extends ConsumerState<_RedoQuestionPane> {
     _draftCtrl = TextEditingController(
       text: ref.read(practiceSessionProvider).draftText,
     );
+  }
+
+  @override
+  void didUpdateWidget(covariant _RedoQuestionPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.mistake.item.id != widget.mistake.item.id) {
+      _showCleanCrop = false;
+      _loadingCleanCrop = false;
+      _cleanCropBytes = null;
+      _cleanCropError = null;
+    }
+  }
+
+  Future<void> _loadCleanCrop() async {
+    final item = widget.mistake.item;
+    final store = ref.read(studyStoreProvider);
+    if (!store.isOnlineSession ||
+        item.sourceAssetId == null ||
+        item.sourceAssetId!.isEmpty ||
+        item.id.startsWith('cap-') ||
+        item.id.startsWith('split-')) {
+      setState(() => _cleanCropError = '离线模式暂无法生成去手写原图，联网登录后可查看。');
+      return;
+    }
+
+    setState(() {
+      _loadingCleanCrop = true;
+      _cleanCropError = null;
+    });
+    try {
+      final api = ref.read(studyStoreProvider.notifier).apiClient;
+      final bytes = await api.downloadCleanItemImage(item.id, full: false);
+      if (!mounted || widget.mistake.item.id != item.id) return;
+      setState(() => _cleanCropBytes = bytes);
+    } catch (_) {
+      if (!mounted || widget.mistake.item.id != item.id) return;
+      setState(() => _cleanCropError = '去手写原题图加载失败，请稍后重试。');
+    } finally {
+      if (mounted) setState(() => _loadingCleanCrop = false);
+    }
+  }
+
+  void _toggleCleanCrop() {
+    final next = !_showCleanCrop;
+    setState(() => _showCleanCrop = next);
+    if (next && _cleanCropBytes == null && !_loadingCleanCrop) {
+      _loadCleanCrop();
+    }
   }
 
   @override
@@ -597,6 +652,172 @@ class _RedoQuestionPaneState extends ConsumerState<_RedoQuestionPane> {
             Text(
               '本题为多项选择题，可勾选多个选项后提交。',
               style: TextStyle(fontSize: 12, color: pal.inkMuted),
+            ),
+          ],
+          if (item.sourceAssetId != null && item.sourceAssetId!.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Container(
+              decoration: BoxDecoration(
+                color: pal.surfaceMuted.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: pal.border),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  EchoPressable(
+                    onTap: _toggleCleanCrop,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 9,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.auto_fix_high_rounded,
+                            size: 15,
+                            color: pal.sageFg,
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              '查看去手写干净原题',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: pal.ink,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            _showCleanCrop ? '收起' : '防红笔剧透',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: pal.inkMuted,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            _showCleanCrop
+                                ? Icons.expand_less_rounded
+                                : Icons.expand_more_rounded,
+                            size: 18,
+                            color: pal.inkSecondary,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (_showCleanCrop) ...[
+                    Divider(height: 1, color: pal.border),
+                    Container(
+                      color: pal.canvas,
+                      constraints: const BoxConstraints(
+                        minHeight: 80,
+                        maxHeight: 220,
+                      ),
+                      child: _loadingCleanCrop
+                          ? const Center(
+                              child: Padding(
+                                padding: EdgeInsets.all(18),
+                                child: SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2),
+                                ),
+                              ),
+                            )
+                          : _cleanCropBytes != null
+                              ? Stack(
+                                  children: [
+                                    InteractiveViewer(
+                                      minScale: 1,
+                                      maxScale: 4,
+                                      child: Image.memory(
+                                        _cleanCropBytes!,
+                                        width: double.infinity,
+                                        fit: BoxFit.contain,
+                                      ),
+                                    ),
+                                    Positioned(
+                                      top: 6,
+                                      right: 6,
+                                      child: EchoPressable(
+                                        onTap: () => showSourceImageLightbox(
+                                          context,
+                                          ref,
+                                          item,
+                                          initialClean: true,
+                                        ),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 4,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: Colors.black
+                                                .withValues(alpha: 0.62),
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                          ),
+                                          child: const Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.zoom_in_rounded,
+                                                size: 13,
+                                                color: Colors.white,
+                                              ),
+                                              SizedBox(width: 3),
+                                              Text(
+                                                '放大',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              : Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 16,
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          _cleanCropError ?? '暂无去手写原题预览',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: pal.inkMuted,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      TextButton(
+                                        onPressed: _loadCleanCrop,
+                                        child: const Text(
+                                          '重试',
+                                          style: TextStyle(fontSize: 12),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ],
           const SizedBox(height: 16),
