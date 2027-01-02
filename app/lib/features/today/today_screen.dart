@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:studyecho_app/core/models/study_models.dart';
 import 'package:studyecho_app/core/ui/echo_ui.dart';
 import 'package:studyecho_app/data/state/study_providers.dart';
+import 'package:studyecho_app/features/today/fsrs_sprint_panel.dart';
 
 class TodayScreen extends ConsumerWidget {
   final ValueChanged<String> onOpenItemForPractice;
@@ -128,6 +129,10 @@ class TodayScreen extends ConsumerWidget {
                   ),
                 ],
               ),
+              const SizedBox(height: 16),
+
+              // FSRS-5 Spaced Repetition & Exam Countdown Sprint Panel
+              const FsrsSprintPanel(),
               const SizedBox(height: 18),
 
               // Cross-device continuity prompt (subtle frosted slate card, never auto-plays)
