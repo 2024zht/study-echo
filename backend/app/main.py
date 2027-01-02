@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.v1 import (
     assets,
     auth,
+    cloze,
     fsrs,
     ink_eraser,
     items,
@@ -21,7 +22,7 @@ from app.api.v1 import (
     voices,
 )
 from app.core.config import get_settings
-from app.db import fsrs_models  # noqa: F401
+from app.db import cloze_models, fsrs_models  # noqa: F401
 from app.db.session import init_db
 
 
@@ -61,6 +62,7 @@ def create_app() -> FastAPI:
         assets.router,
         ink_eraser.router,
         items.router,
+        cloze.router,
         mistakes.router,
         today.router,
         fsrs.router,
