@@ -1,9 +1,16 @@
+import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
+import 'package:dio/dio.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:studyecho_app/core/models/study_models.dart';
+import 'package:studyecho_app/core/network/scratchpad_api.dart';
 import 'package:studyecho_app/core/ui/echo_math_text.dart';
 import 'package:studyecho_app/core/ui/echo_ui.dart';
+import 'package:studyecho_app/data/state/study_providers.dart';
 
 class ScratchStroke {
   final List<Offset> points; // Stored in infinite world coordinates
@@ -295,6 +302,10 @@ class _FullScreenScratchpadPageState extends State<FullScreenScratchpadPage> {
   double _width = 2.6;
   _PaperPattern _paperPattern = _PaperPattern.dots;
 
+  final GlobalKey _canvasRepaintKey = GlobalKey();
+  bool _isGrading = false;
+  ScratchpadGradeResult? _lastGradeResult;
+
   late final List<_FloatingQuestionCardState> _cards;
 
   @override
@@ -420,6 +431,152 @@ class _FullScreenScratchpadPageState extends State<FullScreenScratchpadPage> {
         _cards.add(card);
       });
     }
+  }
+
+  StudyItemModel? get _activeProblem {
+    if (_cards.isNotEmpty) return _cards.last.item;
+    if (widget.initialQuestions.isNotEmpty) {
+      return widget.initialQuestions.first;
+    }
+    return null;
+  }
+
+  Future<void> _gradeCurrentScratchpad(WidgetRef ref) async {
+    if (_isGrading) return;
+    if (_strokes.isEmpty) {
+      showEchoSnackBar(
+        context,
+        message: '请先在草稿纸上写下演算步骤，再使用 AI 批改步骤',
+      );
+      return;
+    }
+
+    setState(() => _isGrading = true);
+    try {
+      final boundary = _canvasRepaintKey.currentContext?.findRenderObject()
+          as RenderRepaintBoundary?;
+      if (boundary == null) {
+        if (mounted) {
+          showEchoSnackBar(context, message: '草稿画布尚未就绪，请稍后再试');
+        }
+        return;
+      }
+
+      final ui.Image image = await boundary.toImage(pixelRatio: 1.5);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      if (byteData == null) {
+        if (mounted) {
+          showEchoSnackBar(context, message: '导出草稿画布图片失败，请重试');
+        }
+        return;
+      }
+
+      final pngBytes = byteData.buffer.asUint8List();
+      final storeNotifier = ref.read(studyStoreProvider.notifier);
+      final active = _activeProblem;
+
+      final result = await storeNotifier.apiClient.gradeScratchpadImage(
+        imageBytes: pngBytes,
+        studyItemId: active?.id,
+        stem: active?.stem,
+        confirmedAnswer: active?.confirmedAnswer ?? active?.aiSuggestedAnswer,
+        explanation: active?.explanation,
+      );
+
+      if (!mounted) return;
+      setState(() => _lastGradeResult = result);
+      if (result.recordedToMistake) {
+        unawaited(
+          storeNotifier.refreshAllFromBackend().catchError((_) {}),
+        );
+      }
+      await _showGradeResultSheet(result, activeItem: active);
+    } on DioException catch (e) {
+      if (!mounted) return;
+      final data = e.response?.data;
+      String? detail;
+      if (data is Map && data['detail'] != null) {
+        detail = data['detail'].toString();
+      }
+      final msg = detail ??
+          (e.response?.statusCode == 401
+              ? '请先登录在线账号后再使用 AI 批改步骤'
+              : 'AI 批改请求失败，请检查网络连接或后端服务状态');
+      showEchoSnackBar(context, message: msg);
+    } catch (e) {
+      if (!mounted) return;
+      showEchoSnackBar(context, message: 'AI 批改失败：$e');
+    } finally {
+      if (mounted) {
+        setState(() => _isGrading = false);
+      }
+    }
+  }
+
+  Future<void> _showGradeResultSheet(
+    ScratchpadGradeResult result, {
+    StudyItemModel? activeItem,
+  }) async {
+    final screenW = MediaQuery.sizeOf(context).width;
+    if (screenW >= 760) {
+      await showGeneralDialog<void>(
+        context: context,
+        barrierDismissible: true,
+        barrierLabel: '关闭 AI 步骤批改报告',
+        barrierColor: Colors.black.withValues(alpha: 0.28),
+        transitionDuration: const Duration(milliseconds: 220),
+        pageBuilder: (dialogCtx, _, _) {
+          final sheetW = math.min(460.0, screenW * 0.48);
+          return Align(
+            alignment: Alignment.centerRight,
+            child: Material(
+              color: Colors.transparent,
+              child: SizedBox(
+                width: sheetW,
+                height: double.infinity,
+                child: _ScratchpadGradingResultSheet(
+                  result: result,
+                  activeItem: activeItem,
+                  isSideSheet: true,
+                  onClose: () => Navigator.of(dialogCtx).pop(),
+                ),
+              ),
+            ),
+          );
+        },
+        transitionBuilder: (_, animation, _, child) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+          );
+          return SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(1, 0),
+              end: Offset.zero,
+            ).animate(curved),
+            child: child,
+          );
+        },
+      );
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => FractionallySizedBox(
+        heightFactor: 0.86,
+        child: _ScratchpadGradingResultSheet(
+          result: result,
+          activeItem: activeItem,
+          isSideSheet: false,
+          onClose: () => Navigator.of(sheetCtx).pop(),
+        ),
+      ),
+    );
   }
 
   Future<void> _manageCards() async {
@@ -634,9 +791,38 @@ class _FullScreenScratchpadPageState extends State<FullScreenScratchpadPage> {
                               }),
                       icon: const Icon(Icons.delete_sweep_outlined, size: 19),
                     ),
+                    const SizedBox(width: 8),
+                    Consumer(
+                      builder: (ctx, ref, _) => Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          EchoPrimaryButton(
+                            label: 'AI 批改步骤',
+                            icon: Icons.auto_awesome_rounded,
+                            height: 32,
+                            loading: _isGrading,
+                            onPressed: _isGrading
+                                ? null
+                                : () => _gradeCurrentScratchpad(ref),
+                          ),
+                          if (_lastGradeResult != null && !_isGrading) ...[
+                            const SizedBox(width: 6),
+                            EchoSecondaryButton(
+                              label: '上次批改 (${_lastGradeResult!.scorePercent}分)',
+                              icon: Icons.fact_check_outlined,
+                              height: 32,
+                              onPressed: () => _showGradeResultSheet(
+                                _lastGradeResult!,
+                                activeItem: _activeProblem,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                     if (widget.allAvailableQuestions.isNotEmpty) ...[
                       const SizedBox(width: 8),
-                      EchoPrimaryButton(
+                      EchoSecondaryButton(
                         label: '选题目贴片 (${_cards.length})',
                         icon: Icons.layers_outlined,
                         height: 32,
@@ -670,22 +856,28 @@ class _FullScreenScratchpadPageState extends State<FullScreenScratchpadPage> {
                           onScaleStart: _handleScaleStart,
                           onScaleUpdate: _handleScaleUpdate,
                           onScaleEnd: _handleScaleEnd,
-                          child: CustomPaint(
-                            size: viewport,
-                            painter: _InfiniteCanvasPainter(
-                              panOffset: _panOffset,
-                              scale: _scale,
-                              strokes: _strokes,
-                              activeWorldPoints: _activeWorldPoints,
-                              activeColor: _tool == _CanvasTool.eraser
-                                  ? pal.terracottaFg
-                                  : _color,
-                              activeWidth: _tool == _CanvasTool.eraser
-                                  ? (12.0 / _scale)
-                                  : _width,
-                              isEraser: _tool == _CanvasTool.eraser,
-                              pattern: _paperPattern,
-                              gridColor: pal.border.withValues(alpha: 0.6),
+                          child: RepaintBoundary(
+                            key: _canvasRepaintKey,
+                            child: ColoredBox(
+                              color: pal.canvas,
+                              child: CustomPaint(
+                                size: viewport,
+                                painter: _InfiniteCanvasPainter(
+                                  panOffset: _panOffset,
+                                  scale: _scale,
+                                  strokes: _strokes,
+                                  activeWorldPoints: _activeWorldPoints,
+                                  activeColor: _tool == _CanvasTool.eraser
+                                      ? pal.terracottaFg
+                                      : _color,
+                                  activeWidth: _tool == _CanvasTool.eraser
+                                      ? (12.0 / _scale)
+                                      : _width,
+                                  isEraser: _tool == _CanvasTool.eraser,
+                                  pattern: _paperPattern,
+                                  gridColor: pal.border.withValues(alpha: 0.6),
+                                ),
+                              ),
                             ),
                           ),
                         ),
@@ -1307,5 +1499,511 @@ String _qTypeText(String? type) {
       return '判断';
     default:
       return '简答';
+  }
+}
+
+class _ScratchpadGradingResultSheet extends StatelessWidget {
+  final ScratchpadGradeResult result;
+  final StudyItemModel? activeItem;
+  final bool isSideSheet;
+  final VoidCallback onClose;
+
+  const _ScratchpadGradingResultSheet({
+    required this.result,
+    required this.activeItem,
+    required this.isSideSheet,
+    required this.onClose,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final pal = EchoPalette.of(context);
+    final (
+      String verdictLabel,
+      EchoTagTone verdictTone,
+      IconData verdictIcon,
+      Color scoreColor,
+    ) = switch (result.verdict) {
+      'correct' => (
+          '全部正确',
+          EchoTagTone.sage,
+          Icons.check_circle_outline_rounded,
+          pal.sageFg,
+        ),
+      'partial' => (
+          '部分正确',
+          EchoTagTone.amber,
+          Icons.change_circle_outlined,
+          pal.amberFg,
+        ),
+      _ => (
+          '演算有误',
+          EchoTagTone.terracotta,
+          Icons.highlight_off_rounded,
+          pal.terracottaFg,
+        ),
+    };
+
+    final hasFirstError = result.firstErrorStep != null ||
+        (result.firstErrorSummary != null &&
+            result.firstErrorSummary!.trim().isNotEmpty);
+    final hasCorrection = result.correctedSolution != null &&
+        result.correctedSolution!.trim().isNotEmpty;
+    final hasMistakeTag = result.mistakeReasonTag != null &&
+        result.mistakeReasonTag!.trim().isNotEmpty;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: pal.canvas,
+        borderRadius: isSideSheet
+            ? BorderRadius.zero
+            : const BorderRadius.vertical(top: Radius.circular(20)),
+        border: isSideSheet
+            ? Border(left: BorderSide(color: pal.border, width: 1))
+            : Border(top: BorderSide(color: pal.border, width: 1)),
+      ),
+      child: SafeArea(
+        top: isSideSheet,
+        bottom: true,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!isSideSheet)
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  margin: const EdgeInsets.only(top: 10, bottom: 4),
+                  decoration: BoxDecoration(
+                    color: pal.border,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+            // Sheet Header
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 12, 10, 10),
+              child: Row(
+                children: [
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: pal.surfaceMuted,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 16,
+                      color: pal.ink,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'AI 步骤批改报告',
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                            color: pal.ink,
+                          ),
+                        ),
+                        if (activeItem?.title != null &&
+                            activeItem!.title!.trim().isNotEmpty)
+                          Text(
+                            activeItem!.title!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: pal.inkSecondary,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '关闭',
+                    onPressed: onClose,
+                    icon: Icon(Icons.close_rounded, color: pal.inkSecondary),
+                  ),
+                ],
+              ),
+            ),
+            Divider(height: 1, color: pal.border),
+            // Scrollable Body
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
+                children: [
+                  // 1. Verdict Badge + Tabular Score Hero Card
+                  EchoSurface(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            EchoTag(
+                              label: verdictLabel,
+                              tone: verdictTone,
+                              icon: verdictIcon,
+                            ),
+                            const Spacer(),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.baseline,
+                              textBaseline: TextBaseline.alphabetic,
+                              children: [
+                                Text(
+                                  '${result.scorePercent}',
+                                  style: TextStyle(
+                                    fontSize: 30,
+                                    fontWeight: FontWeight.w800,
+                                    color: scoreColor,
+                                    height: 1.0,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                Text(
+                                  '分',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: pal.inkSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                        if (result.summary.trim().isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          EchoMathText(
+                            result.summary,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              color: pal.ink,
+                              height: 1.55,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+
+                  // 2. Highlighted "首次出错位置" Callout Card
+                  if (hasFirstError) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: pal.terracottaBg,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: pal.terracottaFg.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.error_outline_rounded,
+                                size: 17,
+                                color: pal.terracottaFg,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '首次出错位置',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: pal.terracottaFg,
+                                ),
+                              ),
+                              if (result.firstErrorStep != null) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: pal.terracottaFg,
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    '第 ${result.firstErrorStep} 步',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          if (result.firstErrorSummary != null &&
+                              result.firstErrorSummary!.trim().isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            EchoMathText(
+                              result.firstErrorSummary!,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w500,
+                                color: pal.ink,
+                                height: 1.5,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+
+                  // 3. Step-by-Step Breakdown with LaTeX Rendering
+                  if (result.steps.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    EchoSectionHeader(
+                      title: '逐步演算批改',
+                      count: result.steps.length,
+                    ),
+                    for (final step in result.steps)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: _ScratchpadStepCard(
+                          step: step,
+                          isFirstError: result.firstErrorStep == step.stepNo,
+                        ),
+                      ),
+                  ],
+
+                  // 4. Corrected Steps
+                  if (hasCorrection) ...[
+                    const SizedBox(height: 10),
+                    const EchoSectionHeader(title: '订正推导步骤'),
+                    EchoSurface(
+                      color: pal.sageBg.withValues(alpha: 0.65),
+                      borderColor: pal.sageFg.withValues(alpha: 0.3),
+                      padding: const EdgeInsets.all(14),
+                      child: EchoMathText(
+                        result.correctedSolution!,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          color: pal.ink,
+                          height: 1.6,
+                        ),
+                      ),
+                    ),
+                  ],
+
+                  // 5. Mistake Reason Tag & Auto-Record Status
+                  if (hasMistakeTag) ...[
+                    const SizedBox(height: 16),
+                    const EchoSectionHeader(title: '错因标签归档'),
+                    EchoSurface(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      child: Row(
+                        children: [
+                          EchoTag(
+                            label: result.mistakeReasonTag!,
+                            tone: EchoTagTone.amber,
+                            icon: Icons.label_outline_rounded,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Row(
+                              children: [
+                                Icon(
+                                  result.recordedToMistake
+                                      ? Icons.check_circle_rounded
+                                      : Icons.info_outline_rounded,
+                                  size: 15,
+                                  color: result.recordedToMistake
+                                      ? pal.sageFg
+                                      : pal.inkSecondary,
+                                ),
+                                const SizedBox(width: 5),
+                                Expanded(
+                                  child: Text(
+                                    result.recordedToMistake
+                                        ? '已自动写入错题本错因标签'
+                                        : 'AI 诊断错因（当前题目尚未在错题本中）',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: result.recordedToMistake
+                                          ? pal.sageFg
+                                          : pal.inkSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            // Footer Action
+            Container(
+              padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
+              decoration: BoxDecoration(
+                color: pal.surface,
+                border: Border(top: BorderSide(color: pal.border)),
+              ),
+              child: EchoPrimaryButton(
+                label: '返回草稿纸继续演算',
+                icon: Icons.edit_outlined,
+                fullWidth: true,
+                height: 42,
+                onPressed: onClose,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ScratchpadStepCard extends StatelessWidget {
+  final ScratchpadGradeStep step;
+  final bool isFirstError;
+
+  const _ScratchpadStepCard({
+    required this.step,
+    required this.isFirstError,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final pal = EchoPalette.of(context);
+    final (
+      String statusLabel,
+      EchoTagTone tagTone,
+      IconData statusIcon,
+      Color accentBorder,
+      Color badgeBg,
+      Color badgeFg,
+    ) = switch (step.status) {
+      'error' => (
+          isFirstError ? '首次出错' : '有误',
+          EchoTagTone.terracotta,
+          Icons.close_rounded,
+          pal.terracottaFg.withValues(alpha: 0.45),
+          pal.terracottaBg,
+          pal.terracottaFg,
+        ),
+      'hint' => (
+          '提示',
+          EchoTagTone.amber,
+          Icons.lightbulb_outline_rounded,
+          pal.amberFg.withValues(alpha: 0.4),
+          pal.amberBg,
+          pal.amberFg,
+        ),
+      _ => (
+          '正确',
+          EchoTagTone.sage,
+          Icons.check_rounded,
+          pal.border,
+          pal.sageBg,
+          pal.sageFg,
+        ),
+    };
+
+    return EchoSurface(
+      padding: const EdgeInsets.all(13),
+      borderColor: accentBorder,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 24,
+                height: 24,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: badgeBg,
+                  shape: BoxShape.circle,
+                ),
+                child: Text(
+                  '${step.stepNo}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: badgeFg,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '第 ${step.stepNo} 步',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: pal.ink,
+                ),
+              ),
+              const Spacer(),
+              EchoTag(
+                label: statusLabel,
+                tone: tagTone,
+                icon: statusIcon,
+              ),
+            ],
+          ),
+          if (step.expression.trim().isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: pal.surfaceMuted,
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: EchoMathText(
+                normalizeAnswerForMath(step.expression),
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: pal.ink,
+                  height: 1.5,
+                ),
+              ),
+            ),
+          ],
+          if (step.comment.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            EchoMathText(
+              step.comment,
+              style: TextStyle(
+                fontSize: 12.8,
+                color: pal.inkSecondary,
+                height: 1.5,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 }
