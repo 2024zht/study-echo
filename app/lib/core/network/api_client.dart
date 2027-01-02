@@ -651,6 +651,11 @@ class ApiClient {
     return Map<String, dynamic>.from(resp.data as Map);
   }
 
+  Future<Map<String, dynamic>> clearDashScopeKey() async {
+    final resp = await dio.delete('/voices/config');
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
   Future<Map<String, dynamic>> selectActiveVoice(String voiceId) async {
     final resp = await dio.post(
       '/voices/select',

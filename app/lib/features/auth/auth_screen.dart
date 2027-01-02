@@ -4,7 +4,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:studyecho_app/core/ui/echo_ui.dart';
 import 'package:studyecho_app/data/state/study_providers.dart';
 
+const _envApiBaseUrl = String.fromEnvironment('API_BASE_URL');
+
 String defaultBackendBaseUrl() {
+  if (_envApiBaseUrl.trim().isNotEmpty) {
+    return _envApiBaseUrl.trim();
+  }
   if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
     return 'http://10.0.2.2:8008/api/v1';
   }

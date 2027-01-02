@@ -167,7 +167,11 @@ async def synthesize(
     ).scalar_one_or_none()
     chosen_voice = voice_id or (pref.active_voice_id if pref else None)
     ds_key = pref.dashscope_api_key_override if pref else None
-    tts = get_tts_provider(dashscope_api_key=ds_key, voice_id=chosen_voice)
+    tts = get_tts_provider(
+        dashscope_api_key=ds_key,
+        voice_id=chosen_voice,
+        require_live_key=True,
+    )
     return await synthesize_playlist_audio(
         db=db,
         storage=storage,

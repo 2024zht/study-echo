@@ -96,6 +96,8 @@ async def list_voices(
     all_voices = DASHSCOPE_PRESET_VOICES + cloned
     active_meta = next((v for v in all_voices if v["id"] == pref.active_voice_id), DASHSCOPE_PRESET_VOICES[0])
 
+    settings = get_settings()
+    server_default_ok = bool((settings.dashscope_api_key or settings.vlm_api_key or "").strip())
     return {
         "presets": DASHSCOPE_PRESET_VOICES,
         "cloned": cloned,
@@ -103,7 +105,9 @@ async def list_voices(
         "active_voice_name": active_meta["name"],
         "dashscope_configured": bool(key),
         "dashscope_key_masked": _mask_key(key),
-        "model": get_settings().dashscope_tts_model,
+        "has_personal_key": bool(pref.dashscope_api_key_override and pref.dashscope_api_key_override.strip()),
+        "server_default_configured": server_default_ok,
+        "model": settings.dashscope_tts_model,
     }
 
 
@@ -119,8 +123,26 @@ async def save_dashscope_config(
     await db.commit()
     return {
         "dashscope_configured": True,
+        "has_personal_key": True,
         "dashscope_key_masked": _mask_key(cleaned),
-        "message": "阿里云百炼 DashScope API Key 已保存，CosyVoice v2 语音合成与声音克隆已启用。",
+        "message": "阿里云百炼 API Key 已保存，拍照识图、AI 改公式、草稿纸批改、PDF 转题库与 CosyVoice 高清语音均已启用。",
+    }
+
+
+@router.delete("/config")
+async def clear_dashscope_config(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    pref = await _get_or_create_pref(db, user)
+    pref.dashscope_api_key_override = None
+    await db.commit()
+    key = _effective_dashscope_key(pref)
+    return {
+        "dashscope_configured": bool(key),
+        "has_personal_key": False,
+        "dashscope_key_masked": _mask_key(key),
+        "message": "已清除个人 API Key。",
     }
 
 

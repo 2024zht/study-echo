@@ -202,7 +202,7 @@ async def test_scratchpad_live_provider_json_and_latex_normalization(client, mon
     monkeypatch.setattr(
         scratchpad_grading_service,
         "get_ocr_provider",
-        lambda _cfg=None: _FakeLiveProvider(),
+        lambda _cfg=None, **_kwargs: _FakeLiveProvider(),
     )
 
     resp = await client.post(

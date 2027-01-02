@@ -12,6 +12,7 @@ from app.core.config import get_settings
 from app.core.security import get_current_user
 from app.db.models import SourceAsset, StudyItem, User
 from app.db.session import get_db
+from app.providers.factory import MISSING_USER_KEY_MSG, resolve_user_api_key
 from app.providers.openai_compat import revise_formula_with_ai
 from app.services.crop_snap_service import (
     get_or_extract_ocr_lines,
@@ -364,8 +365,16 @@ async def ai_edit_formula(
                 source_image_bytes = None
 
     settings = get_settings()
+    user_key = await resolve_user_api_key(db, user, settings)
+    if settings.provider_mode == "live" and not user_key:
+        raise HTTPException(status_code=400, detail=MISSING_USER_KEY_MSG)
+    eff_settings = (
+        settings.model_copy(update={"vlm_api_key": user_key, "dashscope_api_key": user_key})
+        if user_key
+        else settings
+    )
     result = await revise_formula_with_ai(
-        settings,
+        eff_settings,
         text=base_text,
         instruction=payload.instruction,
         target_formula=payload.target_formula,

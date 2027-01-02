@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import get_current_user
 from app.db.models import User
 from app.db.session import get_db
-from app.providers.factory import get_ocr_provider
+from app.providers.factory import get_ocr_provider, resolve_user_api_key
 from app.services.question_bank_service import (
     delete_user_bank,
     export_bank_payload,
@@ -57,7 +57,11 @@ async def import_question_bank(
     if not data:
         raise HTTPException(status_code=400, detail="上传的题库文件为空")
     filename = file.filename or "question_bank.json"
-    vision_provider = get_ocr_provider()
+    user_key = await resolve_user_api_key(db, user)
+    vision_provider = get_ocr_provider(
+        api_key=user_key,
+        require_live_key=(parse_mode.strip().lower() == "ai"),
+    )
     fmt, rows, parse_meta = await parse_uploaded_bank_bytes_async(
         filename=filename,
         data=data,

@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.db.models import MistakeEntry, StudyItem, User
-from app.providers.factory import get_ocr_provider
+from app.providers.factory import get_ocr_provider, resolve_user_api_key
 from app.providers.openai_compat import (
     OpenAICompatVisionProvider,
     _parse_json_loose,
@@ -380,12 +380,15 @@ async def grade_scratchpad_image(
             effective_answer = effective_answer or item.confirmed_answer or item.ai_suggested_answer
             effective_explanation = effective_explanation or item.explanation
 
-    ocr_provider = get_ocr_provider(cfg)
+    user_key = await resolve_user_api_key(db, user, cfg)
+    ocr_provider = get_ocr_provider(cfg, api_key=user_key, require_live_key=True)
     live_provider: OpenAICompatVisionProvider | None = None
     if isinstance(ocr_provider, OpenAICompatVisionProvider):
         live_provider = ocr_provider
-    elif cfg.provider_mode == "live" and (cfg.vlm_api_key or cfg.dashscope_api_key):
-        live_provider = OpenAICompatVisionProvider(cfg)
+    elif cfg.provider_mode == "live" and user_key:
+        live_provider = OpenAICompatVisionProvider(
+            cfg.model_copy(update={"vlm_api_key": user_key, "dashscope_api_key": user_key})
+        )
 
     if live_provider is not None:
         result = await _live_grade_scratchpad(

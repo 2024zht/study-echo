@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import get_current_user
 from app.db.models import PdfAnnotation, StudyItem, Textbook, User, new_id, utcnow
 from app.db.session import get_db
-from app.providers.factory import get_question_gen_provider
+from app.providers.factory import get_question_gen_provider, resolve_user_api_key
 from app.services.ocr_pipeline import serialize_item
 from app.services.pdf_service import (
     delete_textbook,
@@ -317,7 +317,11 @@ async def generate_questions(
             status_code=403,
             detail="尚未授权云端 AI 出题，请先确认隐私说明。",
         )
-    qgen = get_question_gen_provider()
+    user_key = await resolve_user_api_key(db, user)
+    qgen = get_question_gen_provider(
+        api_key=user_key,
+        require_live_key=(source_mode in ("ai", "hybrid")),
+    )
     return await generate_questions_from_annotations(
         db=db,
         user=user,

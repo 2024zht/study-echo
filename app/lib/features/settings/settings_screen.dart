@@ -126,6 +126,12 @@ class SettingsScreen extends ConsumerWidget {
         ),
         const SizedBox(height: 20),
 
+        // Personal BYOK API Key Card (each user configures their own DashScope key)
+        if (store.isOnlineSession) ...[
+          const _PersonalApiKeyCard(),
+          const SizedBox(height: 20),
+        ],
+
         // Dual-version conflict resolution cards (A07)
         if (store.conflicts.isNotEmpty) ...[
           EchoSectionHeader(
@@ -452,5 +458,202 @@ class _SettingsRow extends StatelessWidget {
     );
     if (onTap == null) return row;
     return EchoPressable(onTap: onTap, child: row);
+  }
+}
+
+class _PersonalApiKeyCard extends ConsumerStatefulWidget {
+  const _PersonalApiKeyCard();
+
+  @override
+  ConsumerState<_PersonalApiKeyCard> createState() =>
+      _PersonalApiKeyCardState();
+}
+
+class _PersonalApiKeyCardState extends ConsumerState<_PersonalApiKeyCard> {
+  final _keyCtrl = TextEditingController();
+  bool _loading = true;
+  bool _saving = false;
+  bool _obscure = true;
+  bool _hasPersonalKey = false;
+  bool _serverDefault = false;
+  String? _maskedKey;
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(_loadStatus);
+  }
+
+  @override
+  void dispose() {
+    _keyCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadStatus() async {
+    try {
+      final api = ref.read(studyStoreProvider.notifier).apiClient;
+      final res = await api.listVoices();
+      if (!mounted) return;
+      setState(() {
+        _hasPersonalKey = res['has_personal_key'] == true;
+        _serverDefault = res['server_default_configured'] == true;
+        _maskedKey = res['dashscope_key_masked']?.toString();
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _saveKey() async {
+    final raw = _keyCtrl.text.trim();
+    if (raw.length < 8) {
+      showEchoSnackBar(context, message: '请输入有效的阿里云百炼 API Key（以 sk- 开头）。');
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      final notifier = ref.read(studyStoreProvider.notifier);
+      final res = await notifier.apiClient.saveDashScopeKey(raw);
+      await notifier.refreshAllFromBackend();
+      if (!mounted) return;
+      _keyCtrl.clear();
+      setState(() {
+        _hasPersonalKey = true;
+        _maskedKey = res['dashscope_key_masked']?.toString();
+        _saving = false;
+      });
+      showEchoSnackBar(
+        context,
+        message: res['message']?.toString() ?? 'API Key 已保存并生效！',
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        showEchoSnackBar(context, message: '保存失败：$e');
+      }
+    }
+  }
+
+  Future<void> _clearKey() async {
+    setState(() => _saving = true);
+    try {
+      final notifier = ref.read(studyStoreProvider.notifier);
+      final res = await notifier.apiClient.clearDashScopeKey();
+      await notifier.refreshAllFromBackend();
+      if (!mounted) return;
+      setState(() {
+        _hasPersonalKey = false;
+        _maskedKey = res['dashscope_key_masked']?.toString();
+        _saving = false;
+      });
+      showEchoSnackBar(context, message: '已清除个人 API Key。');
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        showEchoSnackBar(context, message: '清除失败：$e');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pal = EchoPalette.of(context);
+    final statusLabel = _loading
+        ? '读取中…'
+        : _hasPersonalKey
+            ? '已配置个人 Key (${_maskedKey ?? 'sk-***'})'
+            : _serverDefault
+                ? '使用服务器默认'
+                : '未配置 Key（填后开启 AI）';
+    final statusTone = _hasPersonalKey
+        ? EchoTagTone.sage
+        : (_serverDefault ? EchoTagTone.slate : EchoTagTone.amber);
+
+    return EchoSurface(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.key_rounded, size: 17, color: pal.ink),
+                  const SizedBox(width: 7),
+                  Text(
+                    'AI 模型与 API Key',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: pal.ink,
+                    ),
+                  ),
+                ],
+              ),
+              EchoTag(label: statusLabel, tone: statusTone),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '填入你自己的阿里云百炼（DashScope）API Key，填一次即全局启用：拍照识图、AI 改公式、草稿纸逐步批改、PDF 扫描件转题库、以及 48kHz CosyVoice 语音与声音克隆（仅归当前账号使用）。',
+            style: TextStyle(
+              fontSize: 12.5,
+              color: pal.inkSecondary,
+              height: 1.5,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _keyCtrl,
+                  obscureText: _obscure,
+                  enabled: !_saving,
+                  decoration: InputDecoration(
+                    hintText: _hasPersonalKey
+                        ? '输入新 Key 可覆盖更新（sk-...）'
+                        : '粘贴阿里云百炼 API Key（sk-...）',
+                    isDense: true,
+                    suffixIcon: IconButton(
+                      tooltip: _obscure ? '显示' : '隐藏',
+                      icon: Icon(
+                        _obscure
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                        size: 18,
+                      ),
+                      onPressed: () => setState(() => _obscure = !_obscure),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              EchoPrimaryButton(
+                label: '保存',
+                height: 40,
+                loading: _saving,
+                onPressed: _saving ? null : _saveKey,
+              ),
+              if (_hasPersonalKey) ...[
+                const SizedBox(width: 6),
+                EchoSecondaryButton(
+                  label: '清除',
+                  height: 40,
+                  onPressed: _saving ? null : _clearKey,
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
   }
 }

@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import get_current_user
 from app.db.models import SourceAsset, User
 from app.db.session import get_db
-from app.providers.factory import get_ocr_provider
+from app.providers.factory import get_ocr_provider, resolve_user_api_key
 from app.services.ocr_pipeline import (
     create_image_asset,
     create_link_or_text_asset,
@@ -113,7 +113,8 @@ async def retry_ocr(
             detail="尚未授权云端图片识别，请先确认隐私说明（仍可手动录入内容）。",
         )
     storage = get_storage()
-    ocr = get_ocr_provider()
+    user_key = await resolve_user_api_key(db, user)
+    ocr = get_ocr_provider(api_key=user_key, require_live_key=True)
     return await run_ocr_idempotent(
         db=db,
         storage=storage,

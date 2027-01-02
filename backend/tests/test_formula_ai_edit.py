@@ -270,3 +270,32 @@ async def test_batch_delete_mistakes_keep_or_delete_items(client):
     assert m_after.json()["mistakes"] == []
 
 
+@pytest.mark.asyncio
+async def test_byok_personal_api_key_save_clear_and_isolation(client):
+    u1 = await register_and_auth(client, "byok1@example.com")
+    u2 = await register_and_auth(client, "byok2@example.com")
+
+    # Save personal key for u1 only
+    save_res = await client.post(
+        "/api/v1/voices/config",
+        json={"dashscope_api_key": "sk-user1-secret-key-123456"},
+        headers=u1["headers"],
+    )
+    assert save_res.status_code == 200
+    assert save_res.json()["has_personal_key"] is True
+
+    # u1 sees personal key; u2 does NOT see u1's key
+    v1 = await client.get("/api/v1/voices", headers=u1["headers"])
+    assert v1.json()["has_personal_key"] is True
+    assert v1.json()["dashscope_key_masked"] == "sk-use...3456"
+
+    v2 = await client.get("/api/v1/voices", headers=u2["headers"])
+    assert v2.json()["has_personal_key"] is False
+
+    # Clear personal key for u1
+    del_res = await client.delete("/api/v1/voices/config", headers=u1["headers"])
+    assert del_res.status_code == 200
+    assert del_res.json()["has_personal_key"] is False
+
+
+
