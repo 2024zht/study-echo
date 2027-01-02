@@ -4,17 +4,19 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:studyecho_app/core/models/study_models.dart';
+import 'package:studyecho_app/core/network/ink_eraser_api.dart';
 import 'package:studyecho_app/core/ui/echo_math_text.dart';
 import 'package:studyecho_app/core/ui/echo_ui.dart';
 import 'package:studyecho_app/data/state/study_providers.dart';
 import 'package:uuid/uuid.dart';
 
-/// Opens a full-screen zoomable lightbox showing the cropped question (with 1-tap toggle to full page).
+/// Opens a full-screen zoomable lightbox showing the cropped question (with 1-tap toggle to full page & ink eraser).
 Future<void> showSourceImageLightbox(
   BuildContext context,
   WidgetRef ref,
   StudyItemModel item, {
   bool initialFull = false,
+  bool initialClean = false,
 }) {
   return showDialog<void>(
     context: context,
@@ -23,6 +25,7 @@ Future<void> showSourceImageLightbox(
       parentRef: ref,
       item: item,
       initialFull: initialFull,
+      initialClean: initialClean,
     ),
   );
 }
@@ -1827,9 +1830,12 @@ class _SourceCropPreviewCard extends StatefulWidget {
 
 class _SourceCropPreviewCardState extends State<_SourceCropPreviewCard> {
   bool _showFull = false;
+  bool _eraseInk = false;
   bool _loading = false;
   Uint8List? _croppedBytes;
   Uint8List? _fullBytes;
+  Uint8List? _cleanCroppedBytes;
+  Uint8List? _cleanFullBytes;
   String? _error;
 
   bool get _hasRemote =>
@@ -1842,12 +1848,18 @@ class _SourceCropPreviewCardState extends State<_SourceCropPreviewCard> {
   @override
   void initState() {
     super.initState();
-    _loadBytes(full: false);
+    _loadBytes(full: false, clean: false);
   }
 
-  Future<void> _loadBytes({required bool full}) async {
-    if (full && _fullBytes != null) return;
-    if (!full && _croppedBytes != null) return;
+  Uint8List? _cachedBytes({required bool full, required bool clean}) {
+    if (clean) {
+      return full ? _cleanFullBytes : _cleanCroppedBytes;
+    }
+    return full ? _fullBytes : _croppedBytes;
+  }
+
+  Future<void> _loadBytes({required bool full, required bool clean}) async {
+    if (_cachedBytes(full: full, clean: clean) != null) return;
 
     if (!_hasRemote) {
       final path = widget.item.localImagePath;
@@ -1868,18 +1880,28 @@ class _SourceCropPreviewCardState extends State<_SourceCropPreviewCard> {
     });
     try {
       final api = widget.parentRef.read(studyStoreProvider.notifier).apiClient;
-      final bytes = await api.downloadItemCropImage(widget.item.id, full: full);
+      final bytes = clean
+          ? await api.downloadCleanItemImage(widget.item.id, full: full)
+          : await api.downloadItemCropImage(widget.item.id, full: full);
       if (!mounted) return;
       setState(() {
-        if (full) {
-          _fullBytes = bytes;
+        if (clean) {
+          if (full) {
+            _cleanFullBytes = bytes;
+          } else {
+            _cleanCroppedBytes = bytes;
+          }
         } else {
-          _croppedBytes = bytes;
+          if (full) {
+            _fullBytes = bytes;
+          } else {
+            _croppedBytes = bytes;
+          }
         }
       });
     } catch (_) {
       final path = widget.item.localImagePath;
-      if (path != null && File(path).existsSync()) {
+      if (!clean && path != null && File(path).existsSync()) {
         final data = await File(path).readAsBytes();
         if (mounted) {
           setState(() {
@@ -1888,7 +1910,7 @@ class _SourceCropPreviewCardState extends State<_SourceCropPreviewCard> {
           });
         }
       } else if (mounted) {
-        setState(() => _error = '原图加载失败');
+        setState(() => _error = clean ? '去手写原图加载失败' : '原图加载失败');
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -1898,7 +1920,9 @@ class _SourceCropPreviewCardState extends State<_SourceCropPreviewCard> {
   @override
   Widget build(BuildContext context) {
     final pal = EchoPalette.of(context);
-    final activeBytes = _showFull ? (_fullBytes ?? _croppedBytes) : _croppedBytes;
+    final exactBytes = _cachedBytes(full: _showFull, clean: _eraseInk);
+    final activeBytes = exactBytes ??
+        (_showFull ? (_fullBytes ?? _croppedBytes) : _croppedBytes);
 
     return Container(
       decoration: BoxDecoration(
@@ -1912,74 +1936,99 @@ class _SourceCropPreviewCardState extends State<_SourceCropPreviewCard> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-            child: Row(
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 6,
               children: [
-                Icon(Icons.crop_free_rounded, size: 16, color: pal.slateFg),
-                const SizedBox(width: 6),
-                Text(
-                  _showFull ? '整张原图对照' : '本题原图截取',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: pal.ink,
-                  ),
-                ),
-                const Spacer(),
-                if (_hasRemote)
-                  Container(
-                    padding: const EdgeInsets.all(2),
-                    decoration: BoxDecoration(
-                      color: pal.surfaceMuted,
-                      borderRadius: BorderRadius.circular(7),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.crop_free_rounded, size: 16, color: pal.slateFg),
+                    const SizedBox(width: 6),
+                    Text(
+                      _showFull ? '整张原图对照' : '本题原图截取',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: pal.ink,
+                      ),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _CropModeChip(
-                          label: '本题截取',
-                          selected: !_showFull,
-                          onTap: () {
-                            setState(() => _showFull = false);
-                            _loadBytes(full: false);
-                          },
-                        ),
-                        _CropModeChip(
-                          label: '整张原图',
-                          selected: _showFull,
-                          onTap: () {
-                            setState(() => _showFull = true);
-                            _loadBytes(full: true);
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                const SizedBox(width: 4),
-                IconButton(
-                  tooltip: '全屏放大查看',
-                  visualDensity: VisualDensity.compact,
-                  icon: Icon(
-                    Icons.zoom_in_rounded,
-                    size: 18,
-                    color: pal.inkSecondary,
-                  ),
-                  onPressed: () => showSourceImageLightbox(
-                    context,
-                    widget.parentRef,
-                    widget.item,
-                    initialFull: _showFull,
-                  ),
+                  ],
                 ),
-                TextButton(
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                  ),
-                  onPressed: widget.onToggleExpanded,
-                  child: Text(
-                    widget.expanded ? '收起' : '展开',
-                    style: const TextStyle(fontSize: 12),
-                  ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_hasRemote) ...[
+                      Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          color: pal.surfaceMuted,
+                          borderRadius: BorderRadius.circular(7),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _CropModeChip(
+                              label: '本题截取',
+                              selected: !_showFull,
+                              onTap: () {
+                                setState(() => _showFull = false);
+                                _loadBytes(full: false, clean: _eraseInk);
+                              },
+                            ),
+                            _CropModeChip(
+                              label: '整张原图',
+                              selected: _showFull,
+                              onTap: () {
+                                setState(() => _showFull = true);
+                                _loadBytes(full: true, clean: _eraseInk);
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      _InkEraseTogglePill(
+                        active: _eraseInk,
+                        loading: _loading && _eraseInk && exactBytes == null,
+                        onTap: () {
+                          final next = !_eraseInk;
+                          setState(() => _eraseInk = next);
+                          _loadBytes(full: _showFull, clean: next);
+                        },
+                      ),
+                    ],
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: '全屏放大查看',
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        Icons.zoom_in_rounded,
+                        size: 18,
+                        color: pal.inkSecondary,
+                      ),
+                      onPressed: () => showSourceImageLightbox(
+                        context,
+                        widget.parentRef,
+                        widget.item,
+                        initialFull: _showFull,
+                        initialClean: _eraseInk,
+                      ),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      onPressed: widget.onToggleExpanded,
+                      child: Text(
+                        widget.expanded ? '收起' : '展开',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -1992,6 +2041,7 @@ class _SourceCropPreviewCardState extends State<_SourceCropPreviewCard> {
                 widget.parentRef,
                 widget.item,
                 initialFull: _showFull,
+                initialClean: _eraseInk,
               ),
               child: Container(
                 color: pal.canvas,
@@ -2011,14 +2061,56 @@ class _SourceCropPreviewCardState extends State<_SourceCropPreviewCard> {
                         ),
                       )
                     : activeBytes != null
-                        ? InteractiveViewer(
-                            minScale: 1,
-                            maxScale: 4,
-                            child: Image.memory(
-                              activeBytes,
-                              width: double.infinity,
-                              fit: BoxFit.contain,
-                            ),
+                        ? Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              InteractiveViewer(
+                                minScale: 1,
+                                maxScale: 4,
+                                child: Image.memory(
+                                  activeBytes,
+                                  width: double.infinity,
+                                  fit: BoxFit.contain,
+                                ),
+                              ),
+                              if (_loading && exactBytes == null)
+                                Positioned(
+                                  top: 8,
+                                  right: 8,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 9,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.black
+                                          .withValues(alpha: 0.68),
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const SizedBox(
+                                          width: 11,
+                                          height: 11,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 1.8,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          _eraseInk ? '正在去手写…' : '加载中…',
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                            ],
                           )
                         : Center(
                             child: Padding(
@@ -2036,6 +2128,76 @@ class _SourceCropPreviewCardState extends State<_SourceCropPreviewCard> {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _InkEraseTogglePill extends StatelessWidget {
+  final bool active;
+  final bool loading;
+  final bool darkSurface;
+  final VoidCallback onTap;
+
+  const _InkEraseTogglePill({
+    required this.active,
+    required this.onTap,
+    this.loading = false,
+    this.darkSurface = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final pal = EchoPalette.of(context);
+    final bg = darkSurface
+        ? (active ? Colors.white : Colors.white.withValues(alpha: 0.14))
+        : (active ? pal.sageBg : pal.surfaceMuted);
+    final borderColor = darkSurface
+        ? (active ? Colors.white : Colors.white.withValues(alpha: 0.35))
+        : (active ? pal.sageFg.withValues(alpha: 0.45) : pal.border);
+    final fg = darkSurface
+        ? (active ? Colors.black : Colors.white)
+        : (active ? pal.sageFg : pal.inkSecondary);
+
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: borderColor),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (loading)
+              SizedBox(
+                width: 11,
+                height: 11,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.7,
+                  color: fg,
+                ),
+              )
+            else
+              Icon(
+                Icons.auto_fix_high_rounded,
+                size: 13,
+                color: fg,
+              ),
+            const SizedBox(width: 4),
+            Text(
+              '去手写',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                color: fg,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2080,11 +2242,13 @@ class _SourceImageLightboxDialog extends StatefulWidget {
   final WidgetRef parentRef;
   final StudyItemModel item;
   final bool initialFull;
+  final bool initialClean;
 
   const _SourceImageLightboxDialog({
     required this.parentRef,
     required this.item,
     required this.initialFull,
+    this.initialClean = false,
   });
 
   @override
@@ -2095,34 +2259,60 @@ class _SourceImageLightboxDialog extends StatefulWidget {
 class _SourceImageLightboxDialogState
     extends State<_SourceImageLightboxDialog> {
   late bool _full;
+  late bool _clean;
   bool _loading = false;
   Uint8List? _cropBytes;
   Uint8List? _fullBytes;
+  Uint8List? _cleanCropBytes;
+  Uint8List? _cleanFullBytes;
+
+  bool get _hasRemote {
+    final store = widget.parentRef.read(studyStoreProvider);
+    return store.isOnlineSession &&
+        widget.item.sourceAssetId != null &&
+        widget.item.sourceAssetId!.isNotEmpty &&
+        !widget.item.id.startsWith('cap-') &&
+        !widget.item.id.startsWith('split-');
+  }
 
   @override
   void initState() {
     super.initState();
     _full = widget.initialFull;
-    _fetch(_full);
+    _clean = widget.initialClean;
+    _fetch(_full, clean: _clean);
   }
 
-  Future<void> _fetch(bool full) async {
-    if (full && _fullBytes != null) return;
-    if (!full && _cropBytes != null) return;
+  Uint8List? _cached({required bool full, required bool clean}) {
+    if (clean) {
+      return full ? _cleanFullBytes : _cleanCropBytes;
+    }
+    return full ? _fullBytes : _cropBytes;
+  }
+
+  Future<void> _fetch(bool full, {required bool clean}) async {
+    if (_cached(full: full, clean: clean) != null) return;
     setState(() => _loading = true);
     try {
       final api = widget.parentRef.read(studyStoreProvider.notifier).apiClient;
-      final store = widget.parentRef.read(studyStoreProvider);
-      if (store.isOnlineSession &&
-          widget.item.sourceAssetId != null &&
-          !widget.item.id.startsWith('cap-')) {
-        final b = await api.downloadItemCropImage(widget.item.id, full: full);
+      if (_hasRemote) {
+        final b = clean
+            ? await api.downloadCleanItemImage(widget.item.id, full: full)
+            : await api.downloadItemCropImage(widget.item.id, full: full);
         if (mounted) {
           setState(() {
-            if (full) {
-              _fullBytes = b;
+            if (clean) {
+              if (full) {
+                _cleanFullBytes = b;
+              } else {
+                _cleanCropBytes = b;
+              }
             } else {
-              _cropBytes = b;
+              if (full) {
+                _fullBytes = b;
+              } else {
+                _cropBytes = b;
+              }
             }
           });
         }
@@ -2136,14 +2326,21 @@ class _SourceImageLightboxDialogState
           });
         }
       }
-    } catch (_) {} finally {
+    } catch (_) {
+    } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final bytes = _full ? (_fullBytes ?? _cropBytes) : (_cropBytes ?? _fullBytes);
+    final exact = _cached(full: _full, clean: _clean);
+    final bytes = exact ??
+        (_full ? (_fullBytes ?? _cropBytes) : (_cropBytes ?? _fullBytes));
+    final title = _clean
+        ? (_full ? '整张原图 · 已去手写' : '本题截取 · 已去手写')
+        : (_full ? '整张原图（双指缩放）' : '本题截取原图（双指缩放）');
+
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: SafeArea(
@@ -2153,19 +2350,35 @@ class _SourceImageLightboxDialogState
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               child: Row(
                 children: [
-                  Text(
-                    _full ? '整张原图（双指缩放）' : '本题截取原图（双指缩放）',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
+                  Expanded(
+                    child: Text(
+                      title,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                  const Spacer(),
+                  if (_hasRemote) ...[
+                    _InkEraseTogglePill(
+                      active: _clean,
+                      loading: _loading && _clean && exact == null,
+                      darkSurface: true,
+                      onTap: () {
+                        final next = !_clean;
+                        setState(() => _clean = next);
+                        _fetch(_full, clean: next);
+                      },
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                   TextButton(
                     onPressed: () {
-                      setState(() => _full = !_full);
-                      _fetch(_full);
+                      final nextFull = !_full;
+                      setState(() => _full = nextFull);
+                      _fetch(nextFull, clean: _clean);
                     },
                     child: Text(
                       _full ? '切回本题截取' : '查看整张原图',
@@ -2185,12 +2398,53 @@ class _SourceImageLightboxDialogState
                       child: CircularProgressIndicator(color: Colors.white),
                     )
                   : bytes != null
-                      ? InteractiveViewer(
-                          minScale: 0.8,
-                          maxScale: 5.0,
-                          child: Center(
-                            child: Image.memory(bytes, fit: BoxFit.contain),
-                          ),
+                      ? Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            InteractiveViewer(
+                              minScale: 0.8,
+                              maxScale: 5.0,
+                              child: Center(
+                                child: Image.memory(bytes, fit: BoxFit.contain),
+                              ),
+                            ),
+                            if (_loading && exact == null)
+                              Positioned(
+                                top: 12,
+                                right: 16,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.72),
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const SizedBox(
+                                        width: 12,
+                                        height: 12,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 1.8,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        _clean ? '正在去除手写笔迹…' : '加载原图中…',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 11.5,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                          ],
                         )
                       : const Center(
                           child: Text(
