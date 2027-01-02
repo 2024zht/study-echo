@@ -2,17 +2,32 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:studyecho_app/core/layout/adaptive_scaffold.dart';
 import 'package:studyecho_app/core/models/study_models.dart';
+import 'package:studyecho_app/core/ui/echo_math_text.dart';
 import 'package:studyecho_app/core/ui/echo_scratchpad.dart';
 import 'package:studyecho_app/core/ui/echo_ui.dart';
 import 'package:studyecho_app/data/state/study_providers.dart';
+import 'package:studyecho_app/features/capture/item_proofing_editor.dart';
 
 /// Calm Exam-Paper Adaptive Mistake Book & Blind Redo View (F02 / F06 / A03 / A08).
 /// Invariant preserved: even on Expanded wide screens, Key('explanation_locked_card')
 /// stays locked until submission; Key('redo_draft_field') preserves draft across resizes.
 class MistakesAdaptiveView extends ConsumerStatefulWidget {
   final String? initialItemId;
+  final List<MistakeEntryModel>? filteredMistakes;
+  final bool batchMode;
+  final Set<String> selectedMistakeIds;
+  final ValueChanged<String>? onToggleSelectMistake;
+  final ValueChanged<MistakeEntryModel>? onLongPressMistake;
 
-  const MistakesAdaptiveView({super.key, this.initialItemId});
+  const MistakesAdaptiveView({
+    super.key,
+    this.initialItemId,
+    this.filteredMistakes,
+    this.batchMode = false,
+    this.selectedMistakeIds = const {},
+    this.onToggleSelectMistake,
+    this.onLongPressMistake,
+  });
 
   @override
   ConsumerState<MistakesAdaptiveView> createState() =>
@@ -32,6 +47,65 @@ class _MistakesAdaptiveViewState extends ConsumerState<MistakesAdaptiveView> {
     );
   }
 
+  Future<void> _confirmDeleteSingleMistake(MistakeEntryModel m) async {
+    bool alsoDeleteItem = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setDialogState) => AlertDialog(
+          title: const Text('移出这条错题？'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('确定将「${m.item.title ?? '未命名错题'}」移出错题本吗？'),
+              const SizedBox(height: 10),
+              InkWell(
+                onTap: () =>
+                    setDialogState(() => alsoDeleteItem = !alsoDeleteItem),
+                child: Row(
+                  children: [
+                    Checkbox(
+                      value: alsoDeleteItem,
+                      onChanged: (v) =>
+                          setDialogState(() => alsoDeleteItem = v ?? false),
+                    ),
+                    const Expanded(
+                      child: Text(
+                        '同时从题库彻底删除原题',
+                        style: TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dCtx).pop(false),
+              child: const Text('取消'),
+            ),
+            EchoPrimaryButton(
+              label: alsoDeleteItem ? '彻底删除' : '移出错题本',
+              height: 36,
+              onPressed: () => Navigator.of(dCtx).pop(true),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    await ref
+        .read(studyStoreProvider.notifier)
+        .batchDeleteMistakes([m.id], deleteItems: alsoDeleteItem);
+    if (!mounted) return;
+    showEchoSnackBar(
+      context,
+      message: alsoDeleteItem ? '已彻底删除该错题及原题。' : '已移出错题本（原题仍保留在题库）。',
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = ref.watch(studyStoreProvider);
@@ -39,12 +113,13 @@ class _MistakesAdaptiveViewState extends ConsumerState<MistakesAdaptiveView> {
     final width = MediaQuery.sizeOf(context).width;
     final sizeClass = resolveWindowSizeClass(width);
     final pal = EchoPalette.of(context);
+    final mistakes = widget.filteredMistakes ?? store.mistakes;
 
-    final activeMistake = store.mistakes.where((m) {
+    final activeMistake = mistakes.where((m) {
           final target = widget.initialItemId ?? session.activeItemId;
           return target != null && m.studyItemId == target;
         }).firstOrNull ??
-        (store.mistakes.isNotEmpty ? store.mistakes.first : null);
+        (mistakes.isNotEmpty ? mistakes.first : null);
 
     if (activeMistake == null) {
       return const Padding(
@@ -79,37 +154,61 @@ class _MistakesAdaptiveViewState extends ConsumerState<MistakesAdaptiveView> {
     if (sizeClass == WindowSizeClass.compact) {
       content = Column(
         children: [
-          if (store.mistakes.length > 1)
+          if (mistakes.length > 1 || widget.batchMode)
             SizedBox(
               height: 54,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-                itemCount: store.mistakes.length,
+                itemCount: mistakes.length,
                 separatorBuilder: (_, _) => const SizedBox(width: 8),
                 itemBuilder: (ctx, i) {
-                  final m = store.mistakes[i];
-                  final selected = m.studyItemId == activeMistake.studyItemId;
-                  return EchoPressable(
-                    onTap: () => ref
-                        .read(practiceSessionProvider.notifier)
-                        .selectItem(m.studyItemId),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: selected ? pal.ctaBg : pal.surface,
-                        borderRadius: BorderRadius.circular(9),
-                        border: Border.all(
-                          color: selected ? pal.ctaBg : pal.border,
+                  final m = mistakes[i];
+                  final selected = widget.batchMode
+                      ? widget.selectedMistakeIds.contains(m.id)
+                      : m.studyItemId == activeMistake.studyItemId;
+                  return GestureDetector(
+                    onLongPress: widget.batchMode
+                        ? null
+                        : () => widget.onLongPressMistake?.call(m),
+                    child: EchoPressable(
+                      onTap: widget.batchMode
+                          ? () => widget.onToggleSelectMistake?.call(m.id)
+                          : () => ref
+                              .read(practiceSessionProvider.notifier)
+                              .selectItem(m.studyItemId),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: selected ? pal.ctaBg : pal.surface,
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(
+                            color: selected ? pal.ctaBg : pal.border,
+                          ),
                         ),
-                      ),
-                      child: Text(
-                        '${i + 1}. ${m.item.title ?? '错题'}',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: selected ? pal.ctaFg : pal.ink,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (widget.batchMode) ...[
+                              Icon(
+                                selected
+                                    ? Icons.check_box_rounded
+                                    : Icons.check_box_outline_blank_rounded,
+                                size: 16,
+                                color: selected ? pal.ctaFg : pal.inkMuted,
+                              ),
+                              const SizedBox(width: 5),
+                            ],
+                            Text(
+                              '${i + 1}. ${m.item.title ?? '错题'}',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: selected ? pal.ctaFg : pal.ink,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -134,8 +233,13 @@ class _MistakesAdaptiveViewState extends ConsumerState<MistakesAdaptiveView> {
       );
     } else {
       final listPane = _MistakeSidebarList(
-        mistakes: store.mistakes,
+        mistakes: mistakes,
         selectedItemId: activeMistake.studyItemId,
+        batchMode: widget.batchMode,
+        selectedMistakeIds: widget.selectedMistakeIds,
+        onToggleSelect: widget.onToggleSelectMistake,
+        onLongPress: widget.onLongPressMistake,
+        onDeleteSingle: _confirmDeleteSingleMistake,
         onSelect: (m) => ref
             .read(practiceSessionProvider.notifier)
             .selectItem(m.studyItemId),
@@ -199,7 +303,7 @@ class _MistakesAdaptiveViewState extends ConsumerState<MistakesAdaptiveView> {
           child: Row(
             children: [
               Text(
-                '共 ${store.mistakes.length} 道错题',
+                '共 ${mistakes.length} 道错题',
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
@@ -207,13 +311,22 @@ class _MistakesAdaptiveViewState extends ConsumerState<MistakesAdaptiveView> {
                 ),
               ),
               const Spacer(),
+              if (!widget.batchMode) ...[
+                EchoSecondaryButton(
+                  label: '移出本题',
+                  icon: Icons.delete_outline_rounded,
+                  height: 32,
+                  onPressed: () => _confirmDeleteSingleMistake(activeMistake),
+                ),
+                const SizedBox(width: 8),
+              ],
               EchoSecondaryButton(
                 label: '全屏草稿纸',
                 icon: Icons.draw_outlined,
                 height: 32,
                 onPressed: () => _openScratchpad(
                   context,
-                  store.mistakes,
+                  mistakes,
                   initialItemId: activeMistake.studyItemId,
                 ),
               ),
@@ -229,11 +342,21 @@ class _MistakesAdaptiveViewState extends ConsumerState<MistakesAdaptiveView> {
 class _MistakeSidebarList extends StatelessWidget {
   final List<MistakeEntryModel> mistakes;
   final String selectedItemId;
+  final bool batchMode;
+  final Set<String> selectedMistakeIds;
+  final ValueChanged<String>? onToggleSelect;
+  final ValueChanged<MistakeEntryModel>? onLongPress;
+  final ValueChanged<MistakeEntryModel>? onDeleteSingle;
   final ValueChanged<MistakeEntryModel> onSelect;
 
   const _MistakeSidebarList({
     required this.mistakes,
     required this.selectedItemId,
+    required this.batchMode,
+    required this.selectedMistakeIds,
+    this.onToggleSelect,
+    this.onLongPress,
+    this.onDeleteSingle,
     required this.onSelect,
   });
 
@@ -246,58 +369,94 @@ class _MistakeSidebarList extends StatelessWidget {
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (ctx, i) {
         final m = mistakes[i];
-        final selected = m.studyItemId == selectedItemId;
+        final isBatchChecked = selectedMistakeIds.contains(m.id);
+        final selected = batchMode
+            ? isBatchChecked
+            : m.studyItemId == selectedItemId;
         final tone = switch (m.masteryStatus) {
           MasteryStatus.toCorrect => EchoTagTone.terracotta,
           MasteryStatus.toConsolidate => EchoTagTone.amber,
           MasteryStatus.mastered => EchoTagTone.sage,
         };
-        return EchoPressable(
-          onTap: () => onSelect(m),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            padding: const EdgeInsets.all(13),
-            decoration: BoxDecoration(
-              color: selected ? pal.surface : Colors.transparent,
-              borderRadius: BorderRadius.circular(11),
-              border: Border.all(
-                color: selected ? pal.ink : pal.border,
-                width: selected ? 1.3 : 1,
+        return GestureDetector(
+          onLongPress: batchMode ? null : () => onLongPress?.call(m),
+          child: EchoPressable(
+            onTap: batchMode
+                ? () => onToggleSelect?.call(m.id)
+                : () => onSelect(m),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              padding: const EdgeInsets.all(13),
+              decoration: BoxDecoration(
+                color: batchMode && isBatchChecked
+                    ? pal.slateBg.withValues(alpha: 0.45)
+                    : (selected ? pal.surface : Colors.transparent),
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(
+                  color: selected ? pal.ink : pal.border,
+                  width: selected ? 1.3 : 1,
+                ),
               ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    EchoTag(
-                      label: MistakeEntryModel.statusLabel(m.masteryStatus),
-                      tone: tone,
-                    ),
-                    const Spacer(),
-                    Text(
-                      '错 ${m.errorCount} 次',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: pal.inkMuted,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      if (batchMode) ...[
+                        SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: Checkbox(
+                            value: isBatchChecked,
+                            onChanged: (_) => onToggleSelect?.call(m.id),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      EchoTag(
+                        label: MistakeEntryModel.statusLabel(m.masteryStatus),
+                        tone: tone,
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 7),
-                Text(
-                  m.item.title ?? m.item.stem,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: pal.ink,
-                    height: 1.4,
+                      const Spacer(),
+                      Text(
+                        '错 ${m.errorCount} 次',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: pal.inkMuted,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      if (!batchMode && onDeleteSingle != null) ...[
+                        const SizedBox(width: 4),
+                        InkWell(
+                          onTap: () => onDeleteSingle!(m),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Padding(
+                            padding: const EdgeInsets.all(3),
+                            child: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 15,
+                              color: pal.inkMuted,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
-                ),
-              ],
+                  const SizedBox(height: 7),
+                  Text(
+                    m.item.title ?? m.item.stem,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: pal.ink,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         );
@@ -399,6 +558,22 @@ class _RedoQuestionPaneState extends ConsumerState<_RedoQuestionPane> {
                 ),
               ),
               const SizedBox(width: 8),
+              if (item.sourceAssetId != null || item.localImagePath != null) ...[
+                EchoSecondaryButton(
+                  label: '原题图',
+                  icon: Icons.crop_free_rounded,
+                  height: 32,
+                  onPressed: () => showSourceImageLightbox(context, ref, item),
+                ),
+                const SizedBox(width: 6),
+              ],
+              EchoSecondaryButton(
+                label: '编辑',
+                icon: Icons.edit_outlined,
+                height: 32,
+                onPressed: () => showItemProofingEditor(context, ref, item),
+              ),
+              const SizedBox(width: 6),
               EchoSecondaryButton(
                 label: '草稿纸',
                 icon: Icons.draw_outlined,
@@ -408,7 +583,7 @@ class _RedoQuestionPaneState extends ConsumerState<_RedoQuestionPane> {
             ],
           ),
           const SizedBox(height: 16),
-          Text(
+          EchoMathText(
             item.stem,
             style: TextStyle(
               fontSize: 17,
@@ -610,7 +785,7 @@ class _OptionTile extends StatelessWidget {
             ),
             const SizedBox(width: 12),
             Expanded(
-              child: Text(
+              child: EchoMathText(
                 text,
                 style: TextStyle(
                   fontSize: 15,
@@ -805,7 +980,7 @@ class _ExplanationPane extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 6),
-          Text(
+          EchoMathText(
             (item.explanation != null && item.explanation!.trim().isNotEmpty)
                 ? item.explanation!
                 : '正确答案是 $refAns。建议对照教材原句重点辨析干扰项差异。',

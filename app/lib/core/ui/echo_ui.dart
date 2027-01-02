@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
@@ -640,4 +641,33 @@ class EchoEmptyState extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Displays a floating SnackBar that ALWAYS auto-dismisses after [duration]
+/// (default 3 seconds), even when an [action] button is attached.
+void showEchoSnackBar(
+  BuildContext context, {
+  required String message,
+  SnackBarAction? action,
+  Duration duration = const Duration(seconds: 3),
+}) {
+  if (!context.mounted) return;
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger == null) return;
+  messenger.hideCurrentSnackBar();
+  final controller = messenger.showSnackBar(
+    SnackBar(
+      content: Text(message),
+      action: action,
+      duration: duration,
+      behavior: SnackBarBehavior.floating,
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    ),
+  );
+  Timer(duration, () {
+    try {
+      controller.close();
+    } catch (_) {}
+  });
 }

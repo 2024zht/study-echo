@@ -43,6 +43,10 @@ class SyncCoordinator {
   bool _disposed = false;
   SyncConnectionState connectionState = SyncConnectionState.offline;
 
+  /// Preserves extended metadata (sourceAssetId, sourceAnchor/crop_rect, tags,
+  /// localImagePath, uncertainSpans) that lives alongside the v1 Drift table.
+  final Map<String, Map<String, dynamic>> _itemMetaCache = {};
+
   void Function(SyncPullCallbackPayload payload)? onStateUpdated;
 
   SyncCoordinator({required this.apiClient});
@@ -61,6 +65,7 @@ class SyncCoordinator {
     _userId = userId;
     _deviceId = deviceId;
     _storage = storage;
+    _itemMetaCache.clear();
     _db = customDatabase ??
         AppDatabase.openAtPath(storage.databasePathForUser(userId));
   }
@@ -122,9 +127,24 @@ class SyncCoordinator {
     final opts = (jsonDecode(r.optionsJson) as List<dynamic>)
         .map((e) => e.toString())
         .toList();
+    final meta = _itemMetaCache[r.id];
+    final anchorRaw = meta?['source_anchor'];
+    final anchor = anchorRaw is Map
+        ? Map<String, dynamic>.from(anchorRaw)
+        : null;
+    final tags = (meta?['tags'] as List<dynamic>? ?? const [])
+        .map((e) => e.toString())
+        .toList();
+    final spans = (meta?['uncertain_spans'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map((e) => UncertainSpanModel.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
     return StudyItemModel(
       id: r.id,
       itemType: r.itemType,
+      sourceAssetId: meta?['source_asset_id']?.toString(),
+      localImagePath: meta?['local_image_path']?.toString(),
+      sourceAnchor: anchor,
       title: r.title,
       stem: r.stem,
       options: opts,
@@ -133,10 +153,12 @@ class SyncCoordinator {
       aiSuggestedAnswer: r.aiSuggestedAnswer,
       explanation: r.explanation,
       personalNote: r.personalNote,
+      uncertainSpans: spans,
       needsVisual: r.needsVisual,
       spokenScriptOverride: r.spokenScriptOverride,
       isDisputed: r.isDisputed,
       subject: r.subject,
+      tags: tags,
       reviewState: r.reviewState,
       sourceStatus: r.sourceStatus,
       contentVersion: r.contentVersion,
@@ -144,10 +166,32 @@ class SyncCoordinator {
     );
   }
 
+  void _rememberItemMeta(StudyItemModel it) {
+    final prev = _itemMetaCache[it.id] ?? const <String, dynamic>{};
+    _itemMetaCache[it.id] = {
+      'source_asset_id': it.sourceAssetId ?? prev['source_asset_id'],
+      'local_image_path': it.localImagePath ?? prev['local_image_path'],
+      'source_anchor': it.sourceAnchor ?? prev['source_anchor'],
+      'tags': it.tags.isNotEmpty ? it.tags : (prev['tags'] ?? const <String>[]),
+      'uncertain_spans': it.uncertainSpans.isNotEmpty
+          ? it.uncertainSpans
+              .map(
+                (s) => {
+                  'field': s.field,
+                  'text': s.text,
+                  'reason': s.reason,
+                },
+              )
+              .toList()
+          : (prev['uncertain_spans'] ?? const <Map<String, dynamic>>[]),
+    };
+  }
+
   Future<void> cacheRemoteItems(List<StudyItemModel> items) async {
     final db = _db;
     if (db == null) return;
     for (final it in items) {
+      _rememberItemMeta(it);
       await db.upsertItem(
         LocalStudyItemsCompanion.insert(
           id: it.id,
@@ -171,6 +215,30 @@ class SyncCoordinator {
           updatedAt: Value(DateTime.now()),
         ),
       );
+    }
+  }
+
+  /// Replaces cached server items while pruning rows deleted on the server
+  /// (keeping any unsynced local-outbox items intact).
+  Future<void> replaceRemoteItems(List<StudyItemModel> items) async {
+    final db = _db;
+    if (db == null) return;
+    await cacheRemoteItems(items);
+    final pendingIds = (await db.getPendingMutations())
+        .where((m) => m.entityType == 'study_item')
+        .map((m) => m.entityId)
+        .toSet();
+    final keepIds = {...items.map((e) => e.id), ...pendingIds};
+    await db.deleteItemsNotIn(keepIds);
+    _itemMetaCache.removeWhere((id, _) => !keepIds.contains(id));
+  }
+
+  Future<void> deleteLocalItems(List<String> ids) async {
+    final db = _db;
+    if (db == null || ids.isEmpty) return;
+    await db.deleteItemsByIds(ids);
+    for (final id in ids) {
+      _itemMetaCache.remove(id);
     }
   }
 
@@ -277,8 +345,15 @@ class SyncCoordinator {
             ? Map<String, dynamic>.from(ch['payload'] as Map)
             : null;
         if (type == 'study_item' && payload != null) {
-          final item = StudyItemModel.fromJson(payload);
-          await cacheRemoteItems([item]);
+          if (payload['deleted_at'] != null) {
+            final delId = payload['id']?.toString();
+            if (delId != null && delId.isNotEmpty) {
+              await deleteLocalItems([delId]);
+            }
+          } else {
+            final item = StudyItemModel.fromJson(payload);
+            await cacheRemoteItems([item]);
+          }
         }
       }
       final latestSeq = (res['latest_seq'] as num?)?.toInt() ?? since;

@@ -7,10 +7,12 @@ bank questions for any highlighted textbook excerpt.
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
 import math
+import random
 import re
 import zipfile
 from collections import Counter
@@ -21,7 +23,8 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import BankQuestion, QuestionBank, User, new_id
+from app.db.models import BankQuestion, QuestionBank, StudyItem, User, new_id
+from app.services.mistake_service import add_manual_mistake
 
 _LETTERS = "ABCDEFGHIJ"
 
@@ -47,6 +50,23 @@ def serialize_bank(bank: QuestionBank) -> dict[str, Any]:
         "question_count": bank.question_count,
         "created_at": bank.created_at.isoformat(),
         "updated_at": bank.updated_at.isoformat(),
+    }
+
+
+def serialize_bank_question(bq: BankQuestion, index: int = 0) -> dict[str, Any]:
+    return {
+        "id": bq.id,
+        "bank_id": bq.bank_id,
+        "index": index,
+        "external_id": bq.external_id,
+        "chapter": bq.chapter,
+        "question_type": bq.question_type,
+        "stem": bq.stem,
+        "options": bq.options_json or [],
+        "answer": bq.answer,
+        "explanation": bq.explanation,
+        "source_label": bq.source_label,
+        "tag": bq.tag,
     }
 
 
@@ -737,6 +757,421 @@ async def list_user_banks(db: AsyncSession, user: User) -> dict[str, Any]:
     return {
         "banks": [serialize_bank(b) for b in banks],
         "total_questions": sum(b.question_count for b in banks),
+    }
+
+
+async def _ocr_pdf_pages_with_vlm(
+    doc: fitz.Document,
+    vision_provider: Any,
+    start_idx: int,
+    end_idx: int,
+) -> list[dict[str, Any]]:
+    """Convert scanned or formula-heavy PDF pages into structured questions via VLM with bounded concurrency."""
+    sem = asyncio.Semaphore(3)
+    page_indices = list(range(start_idx, end_idx))
+
+    async def _process_page(pno: int) -> tuple[int, list[dict[str, Any]]]:
+        page = doc[pno]
+        pix = page.get_pixmap(dpi=150, alpha=False)
+        img_bytes = pix.tobytes("jpeg", jpg_quality=88)
+        prompt = (
+            f"这是题库 PDF 第 {pno + 1} 页。请完整提取这一页上出现的所有题目（单选题、多选题、判断题、简答/计算题），"
+            "保留完整 A/B/C/D 选项与数学 LaTeX 公式；如果页面中或末尾附带答案请一并填进 ai_suggested_answer，"
+            "并在 explanation 中给出简明解析。忽略页眉、页脚和灰色水印。"
+        )
+        async with sem:
+            try:
+                drafts = await vision_provider.extract_from_image(
+                    image_bytes=img_bytes,
+                    mime_type="image/jpeg",
+                    filename=f"page_{pno + 1}.jpg",
+                    custom_prompt=prompt,
+                )
+            except Exception:
+                drafts = []
+        rows: list[dict[str, Any]] = []
+        for d in drafts:
+            stem = (d.stem or "").strip()
+            if not stem:
+                continue
+            qtype = _normalize_qtype(d.question_type, d.ai_suggested_answer or "", d.options or [])
+            opts = _format_options(d.options or [], qtype)
+            ans = _format_answer(d.ai_suggested_answer or "", qtype)
+            rows.append(
+                {
+                    "external_id": f"p{pno + 1}-{len(rows) + 1}",
+                    "chapter": d.subject or f"第 {pno + 1} 页",
+                    "question_type": qtype,
+                    "stem": stem,
+                    "options": opts,
+                    "answer": ans or "待确认",
+                    "explanation": (d.explanation or "").strip() or None,
+                    "source_label": f"PDF 第 {pno + 1} 页 (AI 转换)",
+                    "tag": (d.tags[0] if getattr(d, "tags", None) else None),
+                }
+            )
+        return pno, rows
+
+    results = await asyncio.gather(*(_process_page(p) for p in page_indices))
+    results.sort(key=lambda pair: pair[0])
+    merged: list[dict[str, Any]] = []
+    for _, page_rows in results:
+        merged.extend(page_rows)
+    return merged
+
+
+async def parse_uploaded_bank_bytes_async(
+    filename: str,
+    data: bytes,
+    parse_mode: str = "auto",
+    page_start: int | None = None,
+    page_end: int | None = None,
+    vision_provider: Any = None,
+) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+    """Async bank converter supporting zero-token text PDF, scanned/formula AI PDF, JSON, ZIP, CSV, and MD."""
+    lower = filename.lower()
+    if not lower.endswith(".pdf"):
+        fmt, rows = parse_uploaded_bank_bytes(filename, data)
+        return fmt, rows, {"parse_mode_used": "local", "total_pages": 0, "processed_pages": 0}
+
+    try:
+        doc = fitz.open(stream=data, filetype="pdf")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"PDF 打开失败：{exc}") from exc
+
+    mode = (parse_mode or "auto").strip().lower()
+    if mode not in ("auto", "local", "ai"):
+        mode = "auto"
+
+    try:
+        total_pages = len(doc)
+        if total_pages == 0:
+            raise HTTPException(status_code=400, detail="PDF 没有任何页面")
+        s_idx = max(0, (page_start - 1) if page_start else 0)
+        if s_idx >= total_pages:
+            s_idx = 0
+        e_idx = min(total_pages, page_end if page_end else total_pages)
+        if e_idx <= s_idx:
+            e_idx = min(total_pages, s_idx + 1)
+
+        has_live_vlm = vision_provider is not None and hasattr(vision_provider, "client")
+
+        # 1. Explicit AI mode (cap single batch to 15 pages to prevent token explosion)
+        if mode == "ai":
+            if not has_live_vlm:
+                raise HTTPException(
+                    status_code=400,
+                    detail="当前未配置云端多模态 VLM，请切换为「本地零 Token 解析」或先在后端配置 API Key。",
+                )
+            ai_end = min(e_idx, s_idx + 15)
+            rows = await _ocr_pdf_pages_with_vlm(doc, vision_provider, s_idx, ai_end)
+            if not rows:
+                raise HTTPException(status_code=422, detail="AI 未在指定页面范围内识别到题目，请检查页码范围或清晰度。")
+            return "pdf", rows, {
+                "parse_mode_used": "ai_vlm",
+                "total_pages": total_pages,
+                "processed_pages": ai_end - s_idx,
+                "page_range": f"{s_idx + 1}-{ai_end}",
+            }
+
+        # 2. Try fast zero-token text layer first (for both auto and local)
+        full_text = "\n".join((doc[p].get_text("text") or "") for p in range(s_idx, e_idx))
+        parsed = _parse_plain_text_questions(full_text) if len(full_text.strip()) >= 40 else []
+        if parsed:
+            return "pdf", parsed, {
+                "parse_mode_used": "local_text",
+                "total_pages": total_pages,
+                "processed_pages": e_idx - s_idx,
+                "page_range": f"{s_idx + 1}-{e_idx}",
+            }
+
+        # 3. Scanned / watermark-only PDF: prefer live VLM in auto mode (faster & much cleaner options/formulas)
+        if mode == "auto" and has_live_vlm:
+            ai_end = min(e_idx, s_idx + 12)
+            rows = await _ocr_pdf_pages_with_vlm(doc, vision_provider, s_idx, ai_end)
+            if rows:
+                return "pdf", rows, {
+                    "parse_mode_used": "ai_vlm",
+                    "total_pages": total_pages,
+                    "processed_pages": ai_end - s_idx,
+                    "page_range": f"{s_idx + 1}-{ai_end}",
+                }
+
+        # 4. Fallback: local zero-token RapidOCR
+        sub_ocr = await asyncio.to_thread(_ocr_scanned_pdf_zero_token, doc, min(e_idx, 30))
+        parsed = _parse_plain_text_questions(sub_ocr) if sub_ocr.strip() else []
+        if parsed:
+            return "pdf", parsed, {
+                "parse_mode_used": "local_ocr",
+                "total_pages": total_pages,
+                "processed_pages": min(e_idx - s_idx, 30),
+                "page_range": f"{s_idx + 1}-{min(e_idx, 30)}",
+            }
+
+        raise HTTPException(
+            status_code=422,
+            detail="未从该 PDF 中识别出标准题干结构。若是扫描件或数学公式 PDF，建议选择「AI 高精度转换」并指定页码范围。",
+        )
+    finally:
+        doc.close()
+
+
+async def list_bank_questions(
+    db: AsyncSession,
+    user: User,
+    bank_id: str,
+    question_type: str | None = None,
+    chapter: str | None = None,
+    keyword: str | None = None,
+    shuffle: bool = False,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    bank_res = await db.execute(
+        select(QuestionBank).where(QuestionBank.id == bank_id, QuestionBank.user_id == user.id)
+    )
+    bank = bank_res.scalar_one_or_none()
+    if bank is None:
+        raise HTTPException(status_code=404, detail="题库不存在")
+
+    all_res = await db.execute(
+        select(BankQuestion)
+        .where(BankQuestion.bank_id == bank_id, BankQuestion.user_id == user.id)
+        .order_by(BankQuestion.id.asc())
+    )
+    all_rows = list(all_res.scalars().all())
+
+    type_counts: dict[str, int] = {"single": 0, "multi": 0, "judge": 0, "short_answer": 0}
+    chapters_seen: list[str] = []
+    for r in all_rows:
+        type_counts[r.question_type] = type_counts.get(r.question_type, 0) + 1
+        if r.chapter and r.chapter not in chapters_seen:
+            chapters_seen.append(r.chapter)
+
+    filtered = all_rows
+    if question_type and question_type != "all":
+        filtered = [r for r in filtered if r.question_type == question_type]
+    if chapter and chapter != "all":
+        filtered = [r for r in filtered if r.chapter == chapter]
+    if keyword and keyword.strip():
+        kw = keyword.strip().lower()
+        filtered = [r for r in filtered if kw in (r.search_text or r.stem).lower()]
+
+    if shuffle:
+        filtered = list(filtered)
+        random.shuffle(filtered)
+    if limit and limit > 0:
+        filtered = filtered[:limit]
+
+    return {
+        "bank": serialize_bank(bank),
+        "total_count": len(all_rows),
+        "filtered_count": len(filtered),
+        "type_counts": type_counts,
+        "chapters": chapters_seen,
+        "questions": [serialize_bank_question(q, index=i + 1) for i, q in enumerate(filtered)],
+    }
+
+
+def _render_bank_markdown(bank: QuestionBank, rows: list[BankQuestion]) -> str:
+    type_meta = [
+        ("single", "一、单选题"),
+        ("multi", "二、多选题"),
+        ("judge", "三、判断题"),
+        ("short_answer", "四、简答 / 解答题"),
+    ]
+    lines: list[str] = [
+        f"# {bank.name}",
+        "",
+        f"> 学科：{bank.subject or '通用'} · 来源：{bank.source_format.upper()} · 共 {len(rows)} 题",
+        "",
+    ]
+    grouped: dict[str, list[BankQuestion]] = {k: [] for k, _ in type_meta}
+    for r in rows:
+        grouped.setdefault(r.question_type, []).append(r)
+
+    q_num = 1
+    for qtype, heading in type_meta:
+        bucket = grouped.get(qtype) or []
+        if not bucket:
+            continue
+        lines.append(f"## {heading}（{len(bucket)} 题）")
+        lines.append("")
+        for q in bucket:
+            ch_tag = f" `[{q.chapter}]`" if q.chapter else ""
+            lines.append(f"**{q_num}.** {q.stem}{ch_tag}")
+            for opt in (q.options_json or []):
+                lines.append(f"- {opt}")
+            lines.append(f"- **答案**：{q.answer}")
+            if q.explanation:
+                lines.append(f"- **解析**：{q.explanation}")
+            lines.append("")
+            q_num += 1
+    return "\n".join(lines).strip() + "\n"
+
+
+async def export_bank_payload(
+    db: AsyncSession,
+    user: User,
+    bank_id: str,
+    fmt: str = "markdown",
+) -> dict[str, Any]:
+    bank_res = await db.execute(
+        select(QuestionBank).where(QuestionBank.id == bank_id, QuestionBank.user_id == user.id)
+    )
+    bank = bank_res.scalar_one_or_none()
+    if bank is None:
+        raise HTTPException(status_code=404, detail="题库不存在")
+
+    q_res = await db.execute(
+        select(BankQuestion)
+        .where(BankQuestion.bank_id == bank_id, BankQuestion.user_id == user.id)
+        .order_by(BankQuestion.id.asc())
+    )
+    rows = list(q_res.scalars().all())
+    norm_fmt = (fmt or "markdown").strip().lower()
+    if norm_fmt == "json":
+        payload = {
+            "name": bank.name,
+            "subject": bank.subject,
+            "source_format": bank.source_format,
+            "question_count": len(rows),
+            "questions": [
+                {
+                    "id": r.external_id or r.id,
+                    "chapter": r.chapter,
+                    "type": r.question_type,
+                    "stem": r.stem,
+                    "options": r.options_json or [],
+                    "answer": r.answer,
+                    "explanation": r.explanation,
+                    "source": r.source_label,
+                    "tag": r.tag,
+                }
+                for r in rows
+            ],
+        }
+        return {
+            "format": "json",
+            "filename": f"{bank.name}.json",
+            "content": json.dumps(payload, ensure_ascii=False, indent=2),
+            "question_count": len(rows),
+        }
+
+    return {
+        "format": "markdown",
+        "filename": f"{bank.name}.md",
+        "content": _render_bank_markdown(bank, rows),
+        "question_count": len(rows),
+    }
+
+
+def _normalize_submitted_answer(raw: str | None, qtype: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if qtype == "judge":
+        low = s.lower()
+        if low in ("a", "true", "t", "1", "对", "正确", "√"):
+            return "A"
+        if low in ("b", "false", "f", "0", "错", "错误", "×"):
+            return "B"
+    if qtype in ("single", "multi"):
+        letters = sorted(set(re.findall(r"[A-J]", s.upper())))
+        if letters:
+            return "".join(letters)
+    return re.sub(r"\s+", "", s).lower()
+
+
+async def submit_bank_question_answer(
+    db: AsyncSession,
+    user: User,
+    bank_id: str,
+    question_id: str,
+    user_answer: str | None = None,
+    self_rating: str | None = None,
+    add_to_mistakes_if_wrong: bool = True,
+    force_add_to_mistakes: bool = False,
+) -> dict[str, Any]:
+    bank_res = await db.execute(
+        select(QuestionBank).where(QuestionBank.id == bank_id, QuestionBank.user_id == user.id)
+    )
+    bank = bank_res.scalar_one_or_none()
+    if bank is None:
+        raise HTTPException(status_code=404, detail="题库不存在")
+
+    q_res = await db.execute(
+        select(BankQuestion).where(
+            BankQuestion.id == question_id,
+            BankQuestion.bank_id == bank_id,
+            BankQuestion.user_id == user.id,
+        )
+    )
+    bq = q_res.scalar_one_or_none()
+    if bq is None:
+        raise HTTPException(status_code=404, detail="题目不存在")
+
+    is_correct: bool | None = None
+    if self_rating in ("mastered", "correct"):
+        is_correct = True
+    elif self_rating in ("wrong", "again"):
+        is_correct = False
+    elif bq.question_type in ("single", "multi", "judge") and bq.answer and bq.answer != "待确认":
+        norm_user = _normalize_submitted_answer(user_answer, bq.question_type)
+        norm_std = _normalize_submitted_answer(bq.answer, bq.question_type)
+        if norm_user and norm_std:
+            is_correct = norm_user == norm_std
+
+    added_to_mistakes = False
+    study_item_id: str | None = None
+    mistake_id: str | None = None
+
+    should_record_mistake = force_add_to_mistakes or (
+        add_to_mistakes_if_wrong and is_correct is False
+    )
+    if should_record_mistake:
+        # Reuse existing StudyItem if this bank question was already synced into items
+        existing_res = await db.execute(
+            select(StudyItem).where(
+                StudyItem.user_id == user.id,
+                StudyItem.deleted_at.is_(None),
+                StudyItem.stem == bq.stem,
+            )
+        )
+        study_item = existing_res.scalars().first()
+        if study_item is None:
+            tags = [t for t in [bq.tag, bq.chapter, bank.name] if t and str(t).strip()][:4]
+            study_item = StudyItem(
+                id=new_id(),
+                user_id=user.id,
+                item_type="question",
+                source_status="linked",
+                title=(bq.stem[:18] + "…") if len(bq.stem) > 18 else bq.stem,
+                stem=bq.stem,
+                options_json=bq.options_json or [],
+                question_type=bq.question_type,
+                ai_suggested_answer=bq.answer if bq.answer != "待确认" else None,
+                confirmed_answer=bq.answer if bq.answer != "待确认" else None,
+                explanation=bq.explanation,
+                subject=bank.subject or "题库",
+                chapter=bq.chapter,
+                tags_json=tags,
+                review_state="ready",
+            )
+            db.add(study_item)
+            await db.flush()
+        study_item_id = study_item.id
+        m_out = await add_manual_mistake(db, user, study_item.id, ["题库刷题答错"])
+        mistake_id = m_out.get("id")
+        added_to_mistakes = True
+
+    return {
+        "question_id": bq.id,
+        "is_correct": is_correct,
+        "correct_answer": bq.answer,
+        "explanation": bq.explanation,
+        "added_to_mistakes": added_to_mistakes,
+        "study_item_id": study_item_id,
+        "mistake_id": mistake_id,
     }
 
 

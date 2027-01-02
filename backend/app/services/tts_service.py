@@ -1,3 +1,4 @@
+import re
 from typing import Any
 
 from fastapi import HTTPException
@@ -10,20 +11,32 @@ from app.services.ocr_pipeline import serialize_item
 from app.storage.local_storage import LocalStorage
 
 
+def _clean_for_speech(text: str) -> str:
+    """Strip Markdown/arrow markup so TTS reads notes naturally."""
+    out = (text or "").strip()
+    out = re.sub(r"\*\*(.+?)\*\*", r"\1", out)
+    out = re.sub(r"\$\\rightarrow\$|\\rightarrow|->", "，对应", out)
+    out = re.sub(r"(^|\n)[ \t]*[\*\-•][ \t]+", r"\1", out)
+    out = out.replace("~", "。")
+    out = re.sub(r"\s+", " ", out).strip()
+    return out
+
+
 def _build_spoken_segments(item: StudyItem, mode: str, include_explanation: bool) -> dict[str, str]:
-    base_text = item.spoken_script_override or item.stem
-    if mode == "verbatim":
+    base_text = _clean_for_speech(item.spoken_script_override or item.stem)
+    effective_mode = "verbatim" if item.item_type == "knowledge_card" else mode
+    if effective_mode == "verbatim":
         prefix = f"{item.title}。" if item.title else ""
         return {"title_body": f"{prefix}{base_text}"}
 
     opts = item.options_json or []
-    opt_text = " ".join(opts) if opts else ""
+    opt_text = " ".join(_clean_for_speech(o) for o in opts) if opts else ""
     stem_text = f"{base_text} {opt_text}".strip()
     segments: dict[str, str] = {"question_stem": stem_text}
-    if mode == "pause_qa" and item.confirmed_answer:
-        segments["answer"] = f"答案，{item.confirmed_answer}。"
+    if effective_mode == "pause_qa" and item.confirmed_answer:
+        segments["answer"] = f"答案，{_clean_for_speech(item.confirmed_answer)}。"
         if include_explanation and item.explanation:
-            segments["explanation"] = item.explanation
+            segments["explanation"] = _clean_for_speech(item.explanation)
     return segments
 
 
@@ -149,7 +162,11 @@ async def preflight_playlist(
             )
             continue
 
-        if item.needs_visual and not item.spoken_script_override:
+        if (
+            item.needs_visual
+            and not item.spoken_script_override
+            and not (item.item_type == "knowledge_card" and len((item.stem or "").strip()) >= 15)
+        ):
             blocked.append(
                 {
                     "study_item_id": item.id,
@@ -160,6 +177,9 @@ async def preflight_playlist(
                 }
             )
             continue
+
+        if item.item_type == "knowledge_card":
+            item_mode = "verbatim"
 
         if item_mode == "pause_qa" and not item.confirmed_answer:
             blocked.append(
@@ -242,7 +262,8 @@ async def synthesize_playlist_audio(
                 and seg_row is not None
                 and seg_row.status == "ready"
                 and seg_row.content_version == cv
-                and (voice_id is None or (seg_row.remote_key and f"_{voice_tag}." in seg_row.remote_key))
+                and seg_row.remote_key
+                and f"_{voice_tag}_hd48k." in seg_row.remote_key
             ):
                 results.append(
                     {
@@ -264,7 +285,7 @@ async def synthesize_playlist_audio(
                 )
                 ext = "wav" if audio_bytes[:4] == b"RIFF" else "mp3"
                 key = storage.put_bytes(
-                    user.id, "audio", f"{item_id}_{seg_type}_v{cv}_{voice_tag}.{ext}", audio_bytes
+                    user.id, "audio", f"{item_id}_{seg_type}_v{cv}_{voice_tag}_hd48k.{ext}", audio_bytes
                 )
                 if seg_row is None:
                     seg_row = TtsAudioAsset(

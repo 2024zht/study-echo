@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:studyecho_app/core/layout/adaptive_scaffold.dart';
 import 'package:studyecho_app/core/platform/share_intent_service.dart';
 import 'package:studyecho_app/core/theme/app_theme.dart';
+import 'package:studyecho_app/core/ui/echo_ui.dart';
 import 'package:studyecho_app/data/state/study_providers.dart';
 import 'package:studyecho_app/features/auth/auth_screen.dart';
 import 'package:studyecho_app/features/capture/quick_add_sheet.dart';
@@ -75,14 +76,11 @@ class _MainShellState extends ConsumerState<_MainShell> {
     } else if (payload.type == 'text' && payload.text != null) {
       final raw = payload.text!.trim();
       final isLink = raw.startsWith('http://') || raw.startsWith('https://');
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            isLink
-                ? '已接收分享链接，请补充题目截图后再执行识别（未标记为已识别）。'
-                : '已接收分享文字，可在快速添加中补充编辑。',
-          ),
-        ),
+      showEchoSnackBar(
+        context,
+        message: isLink
+            ? '已接收分享链接，请补充题目截图后再执行识别（未标记为已识别）。'
+            : '已接收分享文字，可在快速添加中补充编辑。',
       );
     }
   }
@@ -104,15 +102,58 @@ class _MainShellState extends ConsumerState<_MainShell> {
       const SettingsScreen(),
     ];
 
+    final ocrStatus = ref.watch(
+      studyStoreProvider.select((s) => s.activeOcrStatus),
+    );
+    final pal = EchoPalette.of(context);
+
     return AdaptiveScaffold(
       selectedIndex: _selectedIndex,
       railExtended: _railExtended,
       onToggleRail: () => setState(() => _railExtended = !_railExtended),
       onDestinationSelected: (idx) => setState(() => _selectedIndex = idx),
       onQuickAddPressed: () => showQuickAddSheet(context, ref),
-      body: IndexedStack(
-        index: _selectedIndex,
-        children: pages,
+      body: Column(
+        children: [
+          if (ocrStatus != null)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+              decoration: BoxDecoration(
+                color: pal.slateBg,
+                border: Border(bottom: BorderSide(color: pal.border)),
+              ),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: pal.slateFg,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      ocrStatus,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: pal.slateFg,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          Expanded(
+            child: IndexedStack(
+              index: _selectedIndex,
+              children: pages,
+            ),
+          ),
+        ],
       ),
     );
   }

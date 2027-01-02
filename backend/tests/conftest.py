@@ -20,6 +20,8 @@ def temp_env(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("STORAGE_DIR", storage_dir.as_posix())
     monkeypatch.setenv("PROVIDER_MODE", "mock")
     monkeypatch.setenv("TTS_PROVIDER", "mock")
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "")
+    monkeypatch.setenv("VLM_API_KEY", "")
     monkeypatch.setenv("JWT_SECRET", "test-secret-key-for-pytest-only-2026")
     get_settings.cache_clear()
 

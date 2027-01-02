@@ -71,6 +71,7 @@ class StudyItemModel {
   });
 
   StudyItemModel copyWith({
+    String? itemType,
     String? sourceAssetId,
     String? localImagePath,
     Map<String, dynamic>? sourceAnchor,
@@ -96,7 +97,7 @@ class StudyItemModel {
   }) =>
       StudyItemModel(
         id: id,
-        itemType: itemType,
+        itemType: itemType ?? this.itemType,
         sourceAssetId: sourceAssetId ?? this.sourceAssetId,
         localImagePath: localImagePath ?? this.localImagePath,
         sourceAnchor: sourceAnchor ?? this.sourceAnchor,

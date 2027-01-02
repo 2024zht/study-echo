@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +24,10 @@ class TextOrLinkIn(BaseModel):
     raw_text: str | None = None
     title: str | None = None
     subject: str | None = None
+
+
+class RetryOcrIn(BaseModel):
+    custom_prompt: str | None = None
 
 
 @router.post("/upload-image")
@@ -99,6 +103,7 @@ async def get_asset_file(
 @router.post("/{asset_id}/ocr/retry")
 async def retry_ocr(
     asset_id: str,
+    payload: RetryOcrIn | None = Body(default=None),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -115,4 +120,5 @@ async def retry_ocr(
         ocr_provider=ocr,
         user=user,
         asset_id=asset_id,
+        custom_prompt=payload.custom_prompt if payload else None,
     )

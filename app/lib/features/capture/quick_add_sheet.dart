@@ -9,6 +9,7 @@ import 'package:studyecho_app/core/models/study_models.dart';
 import 'package:studyecho_app/core/privacy/cloud_consent_dialog.dart';
 import 'package:studyecho_app/core/ui/echo_ui.dart';
 import 'package:studyecho_app/data/state/study_providers.dart';
+import 'package:studyecho_app/features/capture/item_proofing_editor.dart';
 import 'package:uuid/uuid.dart';
 
 /// Quick Add sheet supporting real camera/gallery capture, desktop file picker,
@@ -28,6 +29,7 @@ Future<void> ingestLocalImagePath({
   required WidgetRef ref,
   required String sourcePath,
   String? subject,
+  String? customPrompt,
 }) async {
   final notifier = ref.read(studyStoreProvider.notifier);
   final current = ref.read(studyStoreProvider);
@@ -48,9 +50,7 @@ Future<void> ingestLocalImagePath({
   );
 
   if (context.mounted) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('原图已保存，可立即离开；正在后台准备识别。')),
-    );
+    showEchoSnackBar(context, message: '原图已保存，可立即离开；正在后台准备识别。');
   }
 
   if (!current.isOnlineSession) {
@@ -70,13 +70,15 @@ Future<void> ingestLocalImagePath({
   }
 
   try {
+    notifier.setActiveOcrStatus('正在上传图片并检查是否重复…');
     var uploadRes = await notifier.apiClient.uploadImage(savedFile.path);
     if (uploadRes['duplicate_detected'] == true && context.mounted) {
+      notifier.setActiveOcrStatus(null);
       final keepAnyway = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('检测到重复图片'),
-          content: const Text('资料库中已保存过相同图片，你可以查看已有内容或仍然重新保存一份。'),
+          content: const Text('资料库中仍有来自这张图片的题目，你可以查看已有内容或仍然重新保存并识别一份。'),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(false),
@@ -91,6 +93,10 @@ Future<void> ingestLocalImagePath({
         ),
       );
       if (keepAnyway != true) return;
+      notifier.setActiveOcrStatus('正在重新保存图片并准备 AI 识别…');
+      if (context.mounted) {
+        showEchoSnackBar(context, message: '已确认仍然保存，正在上传并识别…');
+      }
       uploadRes =
           await notifier.apiClient.uploadImage(savedFile.path, forceSave: true);
     }
@@ -100,6 +106,7 @@ Future<void> ingestLocalImagePath({
 
     bool consented = ref.read(studyStoreProvider).cloudConsentGranted;
     if (!consented && context.mounted) {
+      notifier.setActiveOcrStatus(null);
       consented = await showCloudConsentDialog(
         context,
         scopeDescription: '仅当前选中的题目截图',
@@ -125,18 +132,39 @@ Future<void> ingestLocalImagePath({
       return;
     }
 
-    final ocrRes = await notifier.apiClient.retryOcr(assetId);
+    final hasCustomPrompt = customPrompt != null && customPrompt.trim().isNotEmpty;
+    notifier.setActiveOcrStatus(
+      hasCustomPrompt
+          ? 'AI 正在按提示词「${customPrompt.trim()}」识别题目与公式…'
+          : 'AI 正在识别图片文字、公式与考点标签（多题整页约需 15–45 秒）…',
+    );
+    final ocrRes = await notifier.apiClient.retryOcr(
+      assetId,
+      customPrompt: customPrompt,
+    );
     final rawItems = (ocrRes['items'] as List<dynamic>? ?? []).whereType<Map>();
+    final added = <StudyItemModel>[];
     for (final raw in rawItems) {
       final it = StudyItemModel.fromJson(Map<String, dynamic>.from(raw))
           .copyWith(localImagePath: savedFile.path);
-      notifier.addItem(it);
+      notifier.addServerItem(it);
+      added.add(it);
     }
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(ocrRes['message']?.toString() ?? '识别完成，请校对内容。'),
-        ),
+      final msg = added.isEmpty
+          ? (ocrRes['message']?.toString() ?? '未提取到符合条件的题目，请调整提示词后重试。')
+          : '已识别 ${added.length} 条，存入「资料库 → 收件箱」';
+      showEchoSnackBar(
+        context,
+        message: msg,
+        duration: const Duration(seconds: 3),
+        action: added.isNotEmpty
+            ? SnackBarAction(
+                label: '立即校对',
+                onPressed: () =>
+                    showItemProofingEditor(context, ref, added.first),
+              )
+            : null,
       );
     }
   } catch (e) {
@@ -152,6 +180,11 @@ Future<void> ingestLocalImagePath({
         reviewState: 'needs_review',
       ),
     );
+    if (context.mounted) {
+      showEchoSnackBar(context, message: '上传或识别遇到异常：$e');
+    }
+  } finally {
+    notifier.setActiveOcrStatus(null);
   }
 }
 
@@ -165,13 +198,23 @@ class _QuickAddContent extends StatefulWidget {
 }
 
 class _QuickAddContentState extends State<_QuickAddContent> {
+  final _ocrPromptCtrl = TextEditingController();
   final _textCtrl = TextEditingController();
   final _titleCtrl = TextEditingController();
-  final _subjectCtrl = TextEditingController(text: '马原');
+  final _subjectCtrl = TextEditingController();
+  String? _pendingImagePath;
   bool _busy = false;
+
+  static const _quickOcrPrompts = [
+    '只识别第 15 题',
+    '只提取红笔圈出或打星号的题',
+    '只提取选择题',
+    '整理为背诵知识卡片',
+  ];
 
   @override
   void dispose() {
+    _ocrPromptCtrl.dispose();
     _textCtrl.dispose();
     _titleCtrl.dispose();
     _subjectCtrl.dispose();
@@ -196,18 +239,28 @@ class _QuickAddContentState extends State<_QuickAddContent> {
         pickedPath = files.isNotEmpty ? files.first.path : null;
       }
       if (pickedPath == null) return;
-      final subj = _subjectCtrl.text.trim();
-      if (mounted) Navigator.of(context).pop();
-      await ingestLocalImagePath(
-        // ignore: use_build_context_synchronously
-        context: widget.parentRef.context,
-        ref: widget.parentRef,
-        sourcePath: pickedPath,
-        subject: subj.isEmpty ? null : subj,
-      );
+      // Do NOT immediately run OCR — stay in the sheet so user can preview the image,
+      // write/adjust their optional prompt (e.g. "只识别第 15 题"), and confirm!
+      if (mounted) {
+        setState(() => _pendingImagePath = pickedPath);
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _confirmStartOcr() async {
+    final path = _pendingImagePath;
+    if (path == null) return;
+    final prompt = _ocrPromptCtrl.text.trim();
+    if (mounted) Navigator.of(context).pop();
+    await ingestLocalImagePath(
+      // ignore: use_build_context_synchronously
+      context: widget.parentRef.context,
+      ref: widget.parentRef,
+      sourcePath: path,
+      customPrompt: prompt.isEmpty ? null : prompt,
+    );
   }
 
   Future<void> _saveTextOrLink() async {
@@ -228,8 +281,9 @@ class _QuickAddContentState extends State<_QuickAddContent> {
       }
       if (mounted) {
         Navigator.of(context).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('链接已保存，请补充题目截图后再执行识别（未标记为已识别）。')),
+        showEchoSnackBar(
+          context,
+          message: '链接已保存，请补充题目截图后再执行识别（未标记为已识别）。',
         );
       }
       return;
@@ -250,16 +304,175 @@ class _QuickAddContentState extends State<_QuickAddContent> {
     notifier.addItem(item);
     if (mounted) {
       Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已保存至资料库。')),
-      );
+      showEchoSnackBar(context, message: '已保存至资料库。');
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final pal = EchoPalette.of(context);
-    return Padding(
+
+    // Step 2: Image picked -> preview image + optional prompt + explicit confirm button
+    if (_pendingImagePath != null) {
+      return SingleChildScrollView(
+        padding: EdgeInsets.only(
+          left: 20,
+          right: 20,
+          bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Text('确认识别设置', style: Theme.of(context).textTheme.titleLarge),
+                const Spacer(),
+                TextButton(
+                  onPressed: () => setState(() => _pendingImagePath = null),
+                  child: const Text('重新选图'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '可先双指放大看清题号，再填写提示词（如“只识别第 15 题”）；留空则识别整张图。',
+              style: TextStyle(fontSize: 12.5, color: pal.inkSecondary),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              height: 220,
+              decoration: BoxDecoration(
+                color: pal.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: pal.border),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: InteractiveViewer(
+                minScale: 1.0,
+                maxScale: 4.0,
+                child: Image.file(
+                  File(_pendingImagePath!),
+                  width: double.infinity,
+                  fit: BoxFit.contain,
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _ocrPromptCtrl,
+              maxLines: 2,
+              decoration: InputDecoration(
+                labelText: '识别提示词（可选 · 留空默认识别全图）',
+                hintText: '例：只识别第 15 题 / 只提取红笔圈出的错题 / 整理为背诵知识卡',
+                suffixIcon: _ocrPromptCtrl.text.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.close_rounded, size: 17),
+                        onPressed: () => setState(() => _ocrPromptCtrl.clear()),
+                      ),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                EchoPressable(
+                  onTap: () => setState(() => _ocrPromptCtrl.clear()),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _ocrPromptCtrl.text.trim().isEmpty
+                          ? pal.ctaBg
+                          : pal.surfaceMuted,
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(
+                        color: _ocrPromptCtrl.text.trim().isEmpty
+                            ? pal.ctaBg
+                            : pal.border,
+                      ),
+                    ),
+                    child: Text(
+                      '全部识别（默认）',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: _ocrPromptCtrl.text.trim().isEmpty
+                            ? pal.ctaFg
+                            : pal.inkSecondary,
+                      ),
+                    ),
+                  ),
+                ),
+                for (final p in _quickOcrPrompts)
+                  EchoPressable(
+                    onTap: () => setState(() => _ocrPromptCtrl.text = p),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _ocrPromptCtrl.text.trim() == p
+                            ? pal.slateBg
+                            : pal.surfaceMuted,
+                        borderRadius: BorderRadius.circular(7),
+                        border: Border.all(
+                          color: _ocrPromptCtrl.text.trim() == p
+                              ? pal.slateFg
+                              : pal.border,
+                        ),
+                      ),
+                      child: Text(
+                        p,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: _ocrPromptCtrl.text.trim() == p
+                              ? pal.slateFg
+                              : pal.inkSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: EchoSecondaryButton(
+                    label: '取消',
+                    height: 44,
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: EchoPrimaryButton(
+                    label: _ocrPromptCtrl.text.trim().isEmpty
+                        ? '确认开始识别全图'
+                        : '按提示词开始识别',
+                    icon: Icons.auto_awesome_rounded,
+                    fullWidth: true,
+                    onPressed: _confirmStartOcr,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    // Step 1: Choose image or type text/link
+    return SingleChildScrollView(
       padding: EdgeInsets.only(
         left: 20,
         right: 20,
@@ -272,8 +485,8 @@ class _QuickAddContentState extends State<_QuickAddContent> {
           Text('快速收集', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 4),
           Text(
-            '先保原图再识别，无需先选分类。',
-            style: TextStyle(fontSize: 13, color: pal.inkSecondary),
+            '选完图片后可预览并填写识别提示词（如只识别某一道题），确认后再开始 AI 识别。',
+            style: TextStyle(fontSize: 12.5, color: pal.inkSecondary),
           ),
           const SizedBox(height: 14),
           Row(
@@ -282,7 +495,7 @@ class _QuickAddContentState extends State<_QuickAddContent> {
                 child: _BentoCaptureTile(
                   icon: Icons.photo_library_outlined,
                   title: '导入截图',
-                  subtitle: '相册 / 刷题图',
+                  subtitle: '选图后确认提示词',
                   toneBg: pal.slateBg,
                   toneFg: pal.slateFg,
                   onTap: _busy ? null : () => _pickImage(camera: false),
@@ -293,7 +506,7 @@ class _QuickAddContentState extends State<_QuickAddContent> {
                 child: _BentoCaptureTile(
                   icon: Icons.camera_alt_outlined,
                   title: '拍照收集',
-                  subtitle: '纸质题 / 板书',
+                  subtitle: '拍完预览再识别',
                   toneBg: pal.amberBg,
                   toneFg: pal.amberFg,
                   onTap: _busy ? null : () => _pickImage(camera: true),
@@ -302,9 +515,20 @@ class _QuickAddContentState extends State<_QuickAddContent> {
             ],
           ),
           const SizedBox(height: 16),
+          Divider(height: 1, color: pal.border),
+          const SizedBox(height: 12),
+          Text(
+            '或手动记录文字 / 链接',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: pal.inkSecondary,
+            ),
+          ),
+          const SizedBox(height: 10),
           TextField(
             controller: _titleCtrl,
-            decoration: const InputDecoration(labelText: '标题（可选）'),
+            decoration: const InputDecoration(labelText: '标题（可选）', isDense: true),
           ),
           const SizedBox(height: 10),
           TextField(
@@ -318,11 +542,15 @@ class _QuickAddContentState extends State<_QuickAddContent> {
           const SizedBox(height: 10),
           TextField(
             controller: _subjectCtrl,
-            decoration: const InputDecoration(labelText: '学科（可选，如 马原 / 毛概 / 408）'),
+            decoration: const InputDecoration(
+              labelText: '文字笔记学科（可选，拍照无需填）',
+              hintText: '如 高等数学 / 408 / 毛概',
+              isDense: true,
+            ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           EchoPrimaryButton(
-            label: '保存到知响',
+            label: '保存文字到知识卡',
             fullWidth: true,
             loading: _busy,
             onPressed: _saveTextOrLink,
@@ -393,162 +621,11 @@ class _BentoCaptureTile extends StatelessWidget {
   }
 }
 
-/// Editorial proofing dialog with original image frame, uncertain spans, split, and answer confirmation.
+/// Opens the upgraded hybrid manual-text + AI-formula proofing & editing dialog.
 Future<void> showProofingDialog(
   BuildContext context,
   WidgetRef ref,
   StudyItemModel item,
 ) {
-  final stemCtrl = TextEditingController(text: item.stem);
-  final ansCtrl = TextEditingController(text: item.confirmedAnswer ?? '');
-  final noteCtrl = TextEditingController(text: item.personalNote ?? '');
-
-  return showDialog<void>(
-    context: context,
-    builder: (ctx) {
-      final pal = EchoPalette.of(ctx);
-      return AlertDialog(
-        title: Text('对照校对 · ${item.title ?? '未命名'}'),
-        content: SizedBox(
-          width: 520,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (item.localImagePath != null &&
-                    File(item.localImagePath!).existsSync()) ...[
-                  Container(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: pal.border),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Image.file(
-                      File(item.localImagePath!),
-                      height: 160,
-                      width: double.infinity,
-                      fit: BoxFit.contain,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                if (item.uncertainSpans.isNotEmpty)
-                  Container(
-                    padding: const EdgeInsets.all(11),
-                    margin: const EdgeInsets.only(bottom: 12),
-                    decoration: BoxDecoration(
-                      color: pal.amberBg,
-                      borderRadius: BorderRadius.circular(9),
-                      border: Border(
-                        left: BorderSide(color: pal.amberFg, width: 3),
-                      ),
-                    ),
-                    child: Text(
-                      '存疑提示：请重点核对否定词/公式 → ${item.uncertainSpans.map((e) => e.text).join('、')}',
-                      style: TextStyle(color: pal.amberFg, fontSize: 12.5),
-                    ),
-                  ),
-                TextField(
-                  controller: stemCtrl,
-                  maxLines: 3,
-                  decoration: const InputDecoration(labelText: '题干 / 正文'),
-                ),
-                const SizedBox(height: 12),
-                if (item.aiSuggestedAnswer != null &&
-                    item.confirmedAnswer == null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Row(
-                      children: [
-                        EchoTag(
-                          label: 'AI 建议·未确认：${item.aiSuggestedAnswer}',
-                          tone: EchoTagTone.slate,
-                        ),
-                        const SizedBox(width: 8),
-                        EchoSecondaryButton(
-                          label: '采纳并确认',
-                          height: 30,
-                          onPressed: () =>
-                              ansCtrl.text = item.aiSuggestedAnswer!,
-                        ),
-                      ],
-                    ),
-                  ),
-                TextField(
-                  controller: ansCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '已确认标准答案（留空则不自动判分）',
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: noteCtrl,
-                  maxLines: 2,
-                  decoration: const InputDecoration(labelText: '个人笔记（可选）'),
-                ),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              final txt = stemCtrl.text.trim();
-              final mid = txt.length ~/ 2;
-              final part1 = txt.isEmpty ? '拆分第 1 题' : txt.substring(0, mid);
-              final part2 = txt.isEmpty ? '拆分第 2 题' : txt.substring(mid);
-              final notifier = ref.read(studyStoreProvider.notifier);
-              notifier.updateItem(
-                item.copyWith(stem: part1, title: '${item.title ?? '题目'} (1)'),
-              );
-              notifier.addItem(
-                StudyItemModel(
-                  id: 'split-${const Uuid().v4()}',
-                  itemType: item.itemType,
-                  sourceAssetId: item.sourceAssetId,
-                  localImagePath: item.localImagePath,
-                  sourceStatus: item.sourceStatus,
-                  title: '${item.title ?? '题目'} (2)',
-                  stem: part2,
-                  subject: item.subject,
-                  reviewState: 'needs_review',
-                ),
-              );
-              Navigator.of(ctx).pop();
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('已拆分为 2 条独立内容，均保留原图入口。')),
-              );
-            },
-            child: const Text('拆分为两题'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-          EchoPrimaryButton(
-            label: '保存为可使用',
-            height: 38,
-            onPressed: () {
-              final confirmed = ansCtrl.text.trim();
-              final updated = item.copyWith(
-                stem: stemCtrl.text.trim(),
-                confirmedAnswer: confirmed.isEmpty ? null : confirmed,
-                clearConfirmedAnswer: confirmed.isEmpty,
-                personalNote: noteCtrl.text.trim(),
-                reviewState: 'ready',
-                contentVersion: item.contentVersion + 1,
-                version: item.version + 1,
-              );
-              ref.read(studyStoreProvider.notifier).updateItem(updated);
-              Navigator.of(ctx).pop();
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('校对已保存，关联旧音频将自动标为待更新。')),
-              );
-            },
-          ),
-        ],
-      );
-    },
-  );
+  return showItemProofingEditor(context, ref, item);
 }

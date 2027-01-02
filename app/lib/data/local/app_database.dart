@@ -95,6 +95,19 @@ class AppDatabase extends _$AppDatabase {
   Future<void> upsertItem(LocalStudyItemsCompanion entry) =>
       into(localStudyItems).insertOnConflictUpdate(entry);
 
+  Future<void> deleteItemsByIds(List<String> ids) async {
+    if (ids.isEmpty) return;
+    await (delete(localStudyItems)..where((t) => t.id.isIn(ids))).go();
+  }
+
+  Future<void> deleteItemsNotIn(Set<String> keepIds) async {
+    if (keepIds.isEmpty) {
+      await delete(localStudyItems).go();
+      return;
+    }
+    await (delete(localStudyItems)..where((t) => t.id.isNotIn(keepIds))).go();
+  }
+
   Future<void> enqueueMutation(PendingMutationsCompanion entry) =>
       into(pendingMutations).insertOnConflictUpdate(entry);
 

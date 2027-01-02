@@ -57,6 +57,7 @@ class MockVisionOCRProvider:
         image_bytes: bytes,
         mime_type: str,
         filename: str | None = None,
+        custom_prompt: str | None = None,
     ) -> list[ExtractedItemDraft]:
         lower_name = (filename or "").lower()
         if "fail" in lower_name or b"__MOCK_OCR_FAIL__" in image_bytes:
@@ -78,6 +79,7 @@ class MockVisionOCRProvider:
                     crop_rect=[0.04, 0.06, 0.96, 0.92],
                     uncertain_spans=detect_uncertain_spans(stem, options),
                     subject="408",
+                    tags=["二叉树", "中序遍历"],
                 )
             ]
 
@@ -85,7 +87,7 @@ class MockVisionOCRProvider:
         q1_stem = "判断正误：只要某种认识得到了多数人的赞同，就能证明它是真理。"
         q2_stem = "马克思主义认识论认为，实践不是检验真理的唯一标准。"
         q2_options = ["A. 正确", "B. 错误"]
-        return [
+        items = [
             ExtractedItemDraft(
                 item_type="question",
                 title="真理的检验标准（第1题）",
@@ -100,6 +102,7 @@ class MockVisionOCRProvider:
                     UncertainSpan(field="stem", text="只要…就…", reason="negation_word")
                 ],
                 subject="马原",
+                tags=["真理标准", "认识论"],
             ),
             ExtractedItemDraft(
                 item_type="question",
@@ -113,8 +116,14 @@ class MockVisionOCRProvider:
                 crop_rect=[0.04, 0.51, 0.96, 0.94],
                 uncertain_spans=detect_uncertain_spans(q2_stem, q2_options),
                 subject="马原",
+                tags=["实践标准", "否定词辨析"],
             ),
         ]
+        if custom_prompt and ("第1题" in custom_prompt or "第 1 题" in custom_prompt):
+            return items[:1]
+        if custom_prompt and ("第2题" in custom_prompt or "第 2 题" in custom_prompt):
+            return items[1:]
+        return items
 
 
 class MockQuestionGenProvider:

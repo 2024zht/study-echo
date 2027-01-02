@@ -333,68 +333,295 @@ class TodayScreen extends ConsumerWidget {
 
               const SizedBox(height: 20),
 
-              // Section 3: Pending OCR Review
-              EchoSectionHeader(title: '待校对素材', count: pendingReview.length),
-              if (pendingReview.isEmpty)
-                const EchoEmptyState(
-                  icon: Icons.fact_check_outlined,
-                  title: '收件箱已全部校对',
-                  subtitle: '白天截图或分享给知响的新题会自动出现在这里。',
-                )
-              else
-                for (final it in pendingReview)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: EchoSurface(
-                      onTap: () => onOpenProofing(it),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Wrap(
-                                  spacing: 6,
-                                  children: [
-                                    const EchoTag(
-                                      label: '待校对',
-                                      tone: EchoTagTone.amber,
-                                    ),
-                                    if (it.uncertainSpans.isNotEmpty)
-                                      EchoTag(
-                                        label:
-                                            '存疑：${it.uncertainSpans.first.text}',
-                                        tone: EchoTagTone.terracotta,
-                                      ),
-                                  ],
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  it.title ?? it.stem,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 14.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: pal.ink,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          EchoSecondaryButton(
-                            label: '校对',
-                            height: 36,
-                            onPressed: () => onOpenProofing(it),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
+              // Section 3: Pending OCR Review (supports single & multi-select batch delete)
+              _PendingReviewSection(
+                items: pendingReview,
+                onOpenProofing: onOpenProofing,
+                onDeleteOne: (it) => notifier.deleteItem(it.id),
+                onBatchDelete: (ids) => notifier.batchDeleteItems(ids),
+              ),
             ],
           ),
         ),
+      ],
+    );
+  }
+}
+
+class _PendingReviewSection extends StatefulWidget {
+  final List<StudyItemModel> items;
+  final ValueChanged<StudyItemModel> onOpenProofing;
+  final Future<void> Function(StudyItemModel) onDeleteOne;
+  final Future<void> Function(List<String>) onBatchDelete;
+
+  const _PendingReviewSection({
+    required this.items,
+    required this.onOpenProofing,
+    required this.onDeleteOne,
+    required this.onBatchDelete,
+  });
+
+  @override
+  State<_PendingReviewSection> createState() => _PendingReviewSectionState();
+}
+
+class _PendingReviewSectionState extends State<_PendingReviewSection> {
+  bool _batchMode = false;
+  final Set<String> _selectedIds = {};
+
+  void _toggle(String id) {
+    setState(() {
+      if (_selectedIds.contains(id)) {
+        _selectedIds.remove(id);
+      } else {
+        _selectedIds.add(id);
+      }
+    });
+  }
+
+  Future<void> _confirmBatchDelete() async {
+    if (_selectedIds.isEmpty) return;
+    final count = _selectedIds.length;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('批量删除 $count 条待校对？'),
+        content: Text('确定删除选中的 $count 条待校对素材吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          EchoPrimaryButton(
+            label: '删除 ($count)',
+            height: 34,
+            onPressed: () => Navigator.of(ctx).pop(true),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final ids = _selectedIds.toList();
+    await widget.onBatchDelete(ids);
+    if (!mounted) return;
+    setState(() {
+      _selectedIds.clear();
+      _batchMode = false;
+    });
+    showEchoSnackBar(context, message: '已批量删除 $count 条待校对素材。');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pal = EchoPalette.of(context);
+    final items = widget.items;
+    // Drop stale ids if list changed
+    final validIds = items.map((e) => e.id).toSet();
+    _selectedIds.removeWhere((id) => !validIds.contains(id));
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: EchoSectionHeader(title: '待校对素材', count: items.length),
+            ),
+            if (items.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: EchoSecondaryButton(
+                  label: _batchMode ? '退出多选' : '多选删除',
+                  icon: _batchMode
+                      ? Icons.close_rounded
+                      : Icons.checklist_rounded,
+                  height: 30,
+                  onPressed: () => setState(() {
+                    _batchMode = !_batchMode;
+                    _selectedIds.clear();
+                  }),
+                ),
+              ),
+          ],
+        ),
+        if (_batchMode && items.isNotEmpty) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            margin: const EdgeInsets.only(bottom: 10),
+            decoration: BoxDecoration(
+              color: pal.surfaceMuted,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: pal.border),
+            ),
+            child: Row(
+              children: [
+                Text(
+                  '已选 ${_selectedIds.length} / ${items.length}',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: pal.ink,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: () => setState(() {
+                    if (_selectedIds.length >= items.length) {
+                      _selectedIds.clear();
+                    } else {
+                      _selectedIds.addAll(validIds);
+                    }
+                  }),
+                  child: Text(
+                    _selectedIds.length >= items.length ? '取消全选' : '全选',
+                  ),
+                ),
+                const Spacer(),
+                EchoPrimaryButton(
+                  label: '删除已选 (${_selectedIds.length})',
+                  icon: Icons.delete_outline_rounded,
+                  height: 32,
+                  onPressed: _selectedIds.isEmpty ? null : _confirmBatchDelete,
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (items.isEmpty)
+          const EchoEmptyState(
+            icon: Icons.fact_check_outlined,
+            title: '收件箱已全部校对',
+            subtitle: '白天截图或分享给知响的新题会自动出现在这里。',
+          )
+        else
+          for (final it in items)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: GestureDetector(
+                onLongPress: _batchMode
+                    ? null
+                    : () => setState(() {
+                          _batchMode = true;
+                          _selectedIds.add(it.id);
+                        }),
+                child: EchoSurface(
+                  borderColor: _batchMode && _selectedIds.contains(it.id)
+                      ? pal.ink
+                      : null,
+                  color: _batchMode && _selectedIds.contains(it.id)
+                      ? pal.slateBg.withValues(alpha: 0.45)
+                      : null,
+                  onTap: _batchMode
+                      ? () => _toggle(it.id)
+                      : () => widget.onOpenProofing(it),
+                  child: Row(
+                    children: [
+                      if (_batchMode) ...[
+                        SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: Checkbox(
+                            value: _selectedIds.contains(it.id),
+                            onChanged: (_) => _toggle(it.id),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                      ],
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 6,
+                              children: [
+                                const EchoTag(
+                                  label: '待校对',
+                                  tone: EchoTagTone.amber,
+                                ),
+                                if (it.subject != null &&
+                                    it.subject!.trim().isNotEmpty)
+                                  EchoTag(
+                                    label: it.subject!,
+                                    tone: EchoTagTone.slate,
+                                  ),
+                                if (it.uncertainSpans.isNotEmpty)
+                                  EchoTag(
+                                    label:
+                                        '存疑：${it.uncertainSpans.first.text}',
+                                    tone: EchoTagTone.terracotta,
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              it.title ?? it.stem,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
+                                color: pal.ink,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (!_batchMode) ...[
+                        const SizedBox(width: 12),
+                        EchoSecondaryButton(
+                          label: '校对',
+                          height: 36,
+                          onPressed: () => widget.onOpenProofing(it),
+                        ),
+                        const SizedBox(width: 6),
+                        IconButton(
+                          tooltip: '删除这条待校对',
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(
+                            Icons.delete_outline_rounded,
+                            size: 19,
+                            color: pal.terracottaFg,
+                          ),
+                          onPressed: () async {
+                            final ok = await showDialog<bool>(
+                              context: context,
+                              builder: (ctx) => AlertDialog(
+                                title: const Text('删除这条待校对？'),
+                                content: Text(
+                                  '确定删除「${it.title ?? '未命名素材'}」吗？',
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () =>
+                                        Navigator.of(ctx).pop(false),
+                                    child: const Text('取消'),
+                                  ),
+                                  EchoPrimaryButton(
+                                    label: '删除',
+                                    height: 34,
+                                    onPressed: () =>
+                                        Navigator.of(ctx).pop(true),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (ok == true) {
+                              await widget.onDeleteOne(it);
+                              if (context.mounted) {
+                                showEchoSnackBar(
+                                  context,
+                                  message: '已删除该待校对条目。',
+                                );
+                              }
+                            }
+                          },
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
       ],
     );
   }

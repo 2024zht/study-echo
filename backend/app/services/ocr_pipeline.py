@@ -104,12 +104,15 @@ async def create_image_asset(
             )
         )
         existing_items = [serialize_item(i) for i in items_res.scalars().all()]
-        return {
-            "duplicate_detected": True,
-            "existing_asset": serialize_asset(existing),
-            "existing_items": existing_items,
-            "message": "检测到相同图片已保存，可查看已有内容或选择仍然保存。",
-        }
+        # Only warn as duplicate when live (non-deleted) items still exist or OCR is actively pending/running.
+        # If the user deleted all previously extracted items from this image, allow clean re-upload directly!
+        if existing_items or existing.ocr_status in ("pending_ocr", "processing"):
+            return {
+                "duplicate_detected": True,
+                "existing_asset": serialize_asset(existing),
+                "existing_items": existing_items,
+                "message": "检测到相同图片已保存，可查看已有内容或选择仍然保存。",
+            }
 
     asset_id = new_id()
     ext = "png" if (mime_type or "").endswith("png") or (filename or "").lower().endswith(".png") else "jpg"
@@ -204,6 +207,7 @@ async def run_ocr_idempotent(
     ocr_provider: VisionOCRProvider,
     user: User,
     asset_id: str,
+    custom_prompt: str | None = None,
 ) -> dict[str, Any]:
     """Run or retry OCR with row-level idempotency lock and user-edit protection (A02)."""
     res = await db.execute(
@@ -263,6 +267,7 @@ async def run_ocr_idempotent(
             image_bytes=image_bytes,
             mime_type=asset.mime_type or "image/jpeg",
             filename=asset.original_filename,
+            custom_prompt=custom_prompt,
         )
 
         # Fetch existing non-deleted items for idempotent merge (NEVER duplicate on retry)
@@ -303,6 +308,8 @@ async def run_ocr_idempotent(
                         item.explanation = draft.explanation
                     if "subject" not in edited and draft.subject:
                         item.subject = draft.subject
+                    if "tags" not in edited and draft.tags:
+                        item.tags_json = draft.tags
                     if "needs_visual" not in edited:
                         item.needs_visual = draft.needs_visual
                     item.uncertain_spans_json = [s.model_dump() for s in draft.uncertain_spans]
@@ -329,6 +336,7 @@ async def run_ocr_idempotent(
                     uncertain_spans_json=[s.model_dump() for s in draft.uncertain_spans],
                     needs_visual=draft.needs_visual,
                     subject=draft.subject,
+                    tags_json=draft.tags,
                     review_state="needs_review",
                 )
                 db.add(item)

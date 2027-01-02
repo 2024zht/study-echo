@@ -327,6 +327,7 @@ class StudyState {
   final bool dashscopeConfigured;
   final List<SyncConflictModel> conflicts;
   final String? continuityHint;
+  final String? activeOcrStatus;
 
   const StudyState({
     this.isAuthenticated = false,
@@ -359,6 +360,7 @@ class StudyState {
     this.dashscopeConfigured = false,
     this.conflicts = const [],
     this.continuityHint,
+    this.activeOcrStatus,
   });
 
   bool get isOnlineSession => isAuthenticated && !isOfflineDemoMode;
@@ -396,6 +398,8 @@ class StudyState {
     List<SyncConflictModel>? conflicts,
     String? continuityHint,
     bool clearContinuity = false,
+    String? activeOcrStatus,
+    bool clearOcrStatus = false,
   }) =>
       StudyState(
         isAuthenticated: isAuthenticated ?? this.isAuthenticated,
@@ -430,6 +434,8 @@ class StudyState {
         conflicts: conflicts ?? this.conflicts,
         continuityHint:
             clearContinuity ? null : (continuityHint ?? this.continuityHint),
+        activeOcrStatus:
+            clearOcrStatus ? null : (activeOcrStatus ?? this.activeOcrStatus),
       );
 
   PlaylistPreflightReport computePreflight() {
@@ -459,8 +465,21 @@ class StudyStoreNotifier extends Notifier<StudyState> {
   @override
   StudyState build() {
     syncCoordinator.onStateUpdated = (payload) {
+      final prevById = {for (final it in state.items) it.id: it};
+      final merged = [
+        for (final it in payload.items)
+          it.copyWith(
+            sourceAssetId: it.sourceAssetId ?? prevById[it.id]?.sourceAssetId,
+            localImagePath:
+                it.localImagePath ?? prevById[it.id]?.localImagePath,
+            sourceAnchor: it.sourceAnchor ?? prevById[it.id]?.sourceAnchor,
+            tags: it.tags.isNotEmpty
+                ? it.tags
+                : (prevById[it.id]?.tags ?? const []),
+          ),
+      ];
       state = state.copyWith(
-        items: payload.items.isNotEmpty ? payload.items : state.items,
+        items: payload.items.isNotEmpty ? merged : state.items,
         conflicts: payload.conflicts,
         pendingOutboxCount: payload.pendingOutboxCount,
         syncState: payload.connectionState,
@@ -678,7 +697,7 @@ class StudyStoreNotifier extends Notifier<StudyState> {
           .whereType<Map>()
           .map((e) => StudyItemModel.fromJson(Map<String, dynamic>.from(e)))
           .toList();
-      await syncCoordinator.cacheRemoteItems(remoteItems);
+      await syncCoordinator.replaceRemoteItems(remoteItems);
 
       final mRes = await apiClient.listMistakes();
       final remoteMistakes = (mRes['mistakes'] as List<dynamic>? ?? [])
@@ -789,11 +808,30 @@ class StudyStoreNotifier extends Notifier<StudyState> {
 
   void dismissContinuity() => state = state.copyWith(clearContinuity: true);
 
+  void setActiveOcrStatus(String? message) {
+    if (message == null || message.trim().isEmpty) {
+      state = state.copyWith(clearOcrStatus: true);
+    } else {
+      state = state.copyWith(activeOcrStatus: message);
+    }
+  }
+
   void addItem(StudyItemModel item) {
     state = state.copyWith(items: [item, ...state.items]);
     if (state.isOnlineSession) {
       unawaited(syncCoordinator.enqueueAndSyncStudyItem(item));
     }
+  }
+
+  /// Adds an item that was ALREADY created on the server (e.g. via OCR)
+  /// without re-pushing a redundant outbox mutation that could trigger conflicts.
+  void addServerItem(StudyItemModel item) {
+    final exists = state.items.any((i) => i.id == item.id);
+    final nextItems = exists
+        ? [for (final it in state.items) it.id == item.id ? item : it]
+        : [item, ...state.items];
+    state = state.copyWith(items: nextItems);
+    unawaited(syncCoordinator.cacheRemoteItems([item]));
   }
 
   void updateItem(StudyItemModel updated) {
@@ -812,6 +850,119 @@ class StudyStoreNotifier extends Notifier<StudyState> {
           updated,
           baseVersion: prev?.version ?? updated.version,
         ),
+      );
+    }
+  }
+
+  Future<void> deleteItem(String itemId) async {
+    await batchDeleteItems([itemId]);
+  }
+
+  Future<void> batchDeleteItems(List<String> itemIds) async {
+    final idSet = itemIds.where((e) => e.trim().isNotEmpty).toSet();
+    if (idSet.isEmpty) return;
+    state = state.copyWith(
+      items: state.items.where((i) => !idSet.contains(i.id)).toList(),
+      mistakes:
+          state.mistakes.where((m) => !idSet.contains(m.studyItemId)).toList(),
+      playlistItemIds:
+          state.playlistItemIds.where((id) => !idSet.contains(id)).toList(),
+      tomorrowPracticeIds:
+          state.tomorrowPracticeIds.where((id) => !idSet.contains(id)).toSet(),
+    );
+    await syncCoordinator.deleteLocalItems(idSet.toList());
+    if (state.isOnlineSession) {
+      final remoteIds = idSet
+          .where(
+            (id) =>
+                !id.startsWith('cap-') &&
+                !id.startsWith('txt-') &&
+                !id.startsWith('split-'),
+          )
+          .toList();
+      if (remoteIds.isNotEmpty) {
+        try {
+          if (remoteIds.length == 1) {
+            await apiClient.deleteItem(remoteIds.first);
+          } else {
+            await apiClient.batchDeleteItems(remoteIds);
+          }
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> batchDeleteMistakes(
+    List<String> mistakeIds, {
+    bool deleteItems = false,
+  }) async {
+    final mSet = mistakeIds.where((e) => e.trim().isNotEmpty).toSet();
+    if (mSet.isEmpty) return;
+    final affectedItemIds = state.mistakes
+        .where((m) => mSet.contains(m.id))
+        .map((m) => m.studyItemId)
+        .toSet();
+    state = state.copyWith(
+      mistakes: state.mistakes.where((m) => !mSet.contains(m.id)).toList(),
+      items: deleteItems
+          ? state.items.where((i) => !affectedItemIds.contains(i.id)).toList()
+          : state.items,
+      playlistItemIds: deleteItems
+          ? state.playlistItemIds
+              .where((id) => !affectedItemIds.contains(id))
+              .toList()
+          : state.playlistItemIds,
+      tomorrowPracticeIds: deleteItems
+          ? state.tomorrowPracticeIds
+              .where((id) => !affectedItemIds.contains(id))
+              .toSet()
+          : state.tomorrowPracticeIds,
+    );
+    if (deleteItems && affectedItemIds.isNotEmpty) {
+      await syncCoordinator.deleteLocalItems(affectedItemIds.toList());
+    }
+    if (state.isOnlineSession) {
+      final remoteMistakeIds =
+          mSet.where((id) => !id.startsWith('mistake-')).toList();
+      if (remoteMistakeIds.isNotEmpty) {
+        try {
+          await apiClient.batchDeleteMistakes(
+            remoteMistakeIds,
+            deleteItems: deleteItems,
+          );
+        } catch (_) {}
+      } else if (deleteItems && affectedItemIds.isNotEmpty) {
+        final remoteItemIds = affectedItemIds
+            .where(
+              (id) =>
+                  !id.startsWith('cap-') &&
+                  !id.startsWith('txt-') &&
+                  !id.startsWith('split-'),
+            )
+            .toList();
+        if (remoteItemIds.isNotEmpty) {
+          try {
+            await apiClient.batchDeleteItems(remoteItemIds);
+          } catch (_) {}
+        }
+      }
+    }
+  }
+
+  void batchRemoveFromPlaylist(List<String> itemIds) {
+    final idSet = itemIds.where((e) => e.trim().isNotEmpty).toSet();
+    if (idSet.isEmpty) return;
+    final next =
+        state.playlistItemIds.where((id) => !idSet.contains(id)).toList();
+    state = state.copyWith(playlistItemIds: next);
+    if (state.isOnlineSession && state.activePlaylistId != null) {
+      unawaited(
+        apiClient
+            .updatePlaylist(
+              state.activePlaylistId!,
+              {'ordered_item_ids': next},
+            )
+            .catchError((_) => <String, dynamic>{}),
       );
     }
   }
@@ -887,6 +1038,32 @@ class StudyStoreNotifier extends Notifier<StudyState> {
       );
     }
     state = state.copyWith(mistakes: list);
+  }
+
+  Future<void> addItemToMistakeBook(StudyItemModel item) async {
+    final exists = state.mistakes.any((m) => m.studyItemId == item.id);
+    if (!exists) {
+      final list = [
+        MistakeEntryModel(
+          id: 'mistake-${item.id}',
+          studyItemId: item.id,
+          masteryStatus: MasteryStatus.toCorrect,
+          errorCount: 1,
+          item: item,
+        ),
+        ...state.mistakes,
+      ];
+      state = state.copyWith(mistakes: list);
+    }
+    if (state.isOnlineSession &&
+        !item.id.startsWith('cap-') &&
+        !item.id.startsWith('txt-') &&
+        !item.id.startsWith('split-')) {
+      try {
+        await apiClient.addManualMistake(item.id);
+        await refreshAllFromBackend();
+      } catch (_) {}
+    }
   }
 
   void updateMistakeReasons(String mistakeId, List<String> reasons) {

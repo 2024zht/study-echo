@@ -361,7 +361,16 @@ class BedtimeAudioController extends Notifier<BedtimePlaybackState> {
     }
   }
 
-  /// Synthesize on backend and download audio WAV segments into account-isolated cache dir (A12).
+  String _extForAudioBytes(List<int> bytes) {
+    final isWav = bytes.length >= 4 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46;
+    return isWav ? 'wav' : 'mp3';
+  }
+
+  /// Synthesize on backend and download audio WAV/MP3 segments into account-isolated cache dir (A12).
   Future<int> downloadPlaylistAudio({
     required ApiClient apiClient,
     required UserScopedStorage storage,
@@ -370,36 +379,61 @@ class BedtimeAudioController extends Notifier<BedtimePlaybackState> {
     required List<StudyItemModel> playableItems,
     required PlaylistMode mode,
     required int pauseSeconds,
+    String voiceId = 'default',
   }) async {
-    state = state.copyWith(isDownloading: true, clearNotice: true);
+    state = state.copyWith(
+      isDownloading: true,
+      statusNotice: '正在调用阿里云 CosyVoice 合成语音并缓存…',
+    );
     int downloadedCount = 0;
+    final voiceSlug = voiceId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
     try {
-      await apiClient.synthesizePlaylist(playlistId, speed: state.speed);
+      // Ensure backend playlist has exact current item IDs before synthesizing
+      try {
+        await apiClient.updatePlaylist(playlistId, {
+          'ordered_item_ids': playableItems.map((e) => e.id).toList(),
+        });
+      } catch (_) {}
+
+      await apiClient.synthesizePlaylist(
+        playlistId,
+        speed: state.speed,
+        voiceId: voiceId,
+      );
       final updatedMap = Map<String, AudioTrackDescriptor>.from(state.cachedTracks);
 
       for (final item in playableItems) {
-        final stemType =
-            mode == PlaylistMode.verbatim ? 'title_body' : 'question_stem';
+        final effectiveMode = item.itemType == 'knowledge_card'
+            ? PlaylistMode.verbatim
+            : mode;
+        final stemType = effectiveMode == PlaylistMode.verbatim
+            ? 'title_body'
+            : 'question_stem';
         final stemBytes =
             await apiClient.downloadAudioSegmentBytes(item.id, stemType);
+        final stemExt = _extForAudioBytes(stemBytes);
         final stemFile = await storage.saveLocalBytes(
           userId: userId,
           category: 'audio',
-          filename: '${item.id}_${stemType}_v${item.contentVersion}.wav',
+          filename:
+              '${item.id}_${stemType}_v${item.contentVersion}_${voiceSlug}_hd48k.$stemExt',
           bytes: stemBytes,
           isCache: true,
         );
 
         String? ansPath;
         String? explPath;
-        if (mode == PlaylistMode.pauseQa && item.confirmedAnswer != null) {
+        if (effectiveMode == PlaylistMode.pauseQa &&
+            item.confirmedAnswer != null) {
           try {
             final ansBytes =
                 await apiClient.downloadAudioSegmentBytes(item.id, 'answer');
+            final ansExt = _extForAudioBytes(ansBytes);
             final f = await storage.saveLocalBytes(
               userId: userId,
               category: 'audio',
-              filename: '${item.id}_answer_v${item.contentVersion}.wav',
+              filename:
+                  '${item.id}_answer_v${item.contentVersion}_${voiceSlug}_hd48k.$ansExt',
               bytes: ansBytes,
               isCache: true,
             );
@@ -409,10 +443,12 @@ class BedtimeAudioController extends Notifier<BedtimePlaybackState> {
             try {
               final explBytes = await apiClient.downloadAudioSegmentBytes(
                   item.id, 'explanation');
+              final explExt = _extForAudioBytes(explBytes);
               final f = await storage.saveLocalBytes(
                 userId: userId,
                 category: 'audio',
-                filename: '${item.id}_explanation_v${item.contentVersion}.wav',
+                filename:
+                    '${item.id}_explanation_v${item.contentVersion}_${voiceSlug}_hd48k.$explExt',
                 bytes: explBytes,
                 isCache: true,
               );
@@ -424,7 +460,7 @@ class BedtimeAudioController extends Notifier<BedtimePlaybackState> {
         updatedMap[item.id] = AudioTrackDescriptor(
           studyItemId: item.id,
           title: item.title ?? item.stem,
-          mode: mode,
+          mode: effectiveMode,
           pauseSeconds: pauseSeconds,
           stemAudioPath: stemFile.path,
           answerAudioPath: ansPath,
@@ -436,7 +472,7 @@ class BedtimeAudioController extends Notifier<BedtimePlaybackState> {
       state = state.copyWith(
         isDownloading: false,
         cachedTracks: updatedMap,
-        statusNotice: '已离线缓存 $downloadedCount 条听单音频，断网可播',
+        statusNotice: '已合成并离线缓存 $downloadedCount 条语音，断网可播',
       );
       return downloadedCount;
     } catch (e) {
@@ -459,11 +495,14 @@ class BedtimeAudioController extends Notifier<BedtimePlaybackState> {
     for (final it in playableItems) {
       final cached = state.cachedTracks[it.id];
       if (cached != null && File(cached.stemAudioPath).existsSync()) {
+        final effectiveMode = it.itemType == 'knowledge_card'
+            ? PlaylistMode.verbatim
+            : mode;
         tracks.add(
           AudioTrackDescriptor(
             studyItemId: it.id,
             title: it.title ?? it.stem,
-            mode: mode,
+            mode: effectiveMode,
             pauseSeconds: pauseSeconds,
             stemAudioPath: cached.stemAudioPath,
             answerAudioPath: cached.answerAudioPath,

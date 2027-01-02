@@ -143,8 +143,18 @@ class ApiClient {
     return Map<String, dynamic>.from(resp.data as Map);
   }
 
-  Future<Map<String, dynamic>> retryOcr(String assetId) async {
-    final resp = await dio.post('/assets/$assetId/ocr/retry');
+  Future<Map<String, dynamic>> retryOcr(
+    String assetId, {
+    String? customPrompt,
+  }) async {
+    final trimmed = customPrompt?.trim();
+    final resp = await dio.post(
+      '/assets/$assetId/ocr/retry',
+      data: (trimmed != null && trimmed.isNotEmpty)
+          ? {'custom_prompt': trimmed}
+          : null,
+      options: Options(receiveTimeout: const Duration(seconds: 120)),
+    );
     return Map<String, dynamic>.from(resp.data as Map);
   }
 
@@ -185,11 +195,59 @@ class ApiClient {
     return Map<String, dynamic>.from(resp.data as Map);
   }
 
+  Future<void> deleteItem(String itemId) async {
+    await dio.delete('/items/$itemId');
+  }
+
+  Future<void> batchDeleteItems(List<String> itemIds) async {
+    if (itemIds.isEmpty) return;
+    await dio.post('/items/batch-delete', data: {'item_ids': itemIds});
+  }
+
+  Future<Uint8List> downloadItemCropImage(
+    String itemId, {
+    bool full = false,
+  }) async {
+    final resp = await dio.get<List<int>>(
+      '/items/$itemId/crop-image',
+      queryParameters: {if (full) 'full': true},
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return Uint8List.fromList(resp.data ?? const []);
+  }
+
   Future<Map<String, dynamic>> splitItem(
     String itemId,
     List<Map<String, dynamic>> parts,
   ) async {
     final resp = await dio.post('/items/$itemId/split', data: {'parts': parts});
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
+  Future<Map<String, dynamic>> aiEditFormula({
+    required String itemId,
+    required String instruction,
+    String field = 'stem',
+    int? optionIndex,
+    String? currentText,
+    String? targetFormula,
+    bool useSourceImage = false,
+    bool apply = false,
+  }) async {
+    final resp = await dio.post(
+      '/items/$itemId/ai-edit-formula',
+      data: {
+        'field': field,
+        'option_index': ?optionIndex,
+        'current_text': ?currentText,
+        if (targetFormula != null && targetFormula.isNotEmpty)
+          'target_formula': targetFormula,
+        'instruction': instruction,
+        'use_source_image': useSourceImage,
+        'apply': apply,
+      },
+      options: Options(receiveTimeout: const Duration(seconds: 60)),
+    );
     return Map<String, dynamic>.from(resp.data as Map);
   }
 
@@ -248,6 +306,17 @@ class ApiClient {
       'mistake_reasons': mistakeReasons,
     });
     return Map<String, dynamic>.from(resp.data as Map);
+  }
+
+  Future<void> batchDeleteMistakes(
+    List<String> mistakeIds, {
+    bool deleteItems = false,
+  }) async {
+    if (mistakeIds.isEmpty) return;
+    await dio.post('/mistakes/batch-delete', data: {
+      'mistake_ids': mistakeIds,
+      'delete_items': deleteItems,
+    });
   }
 
   Future<Map<String, dynamic>> submitAttempt({
@@ -319,10 +388,15 @@ class ApiClient {
   Future<Map<String, dynamic>> synthesizePlaylist(
     String playlistId, {
     double speed = 1.0,
+    String? voiceId,
   }) async {
     final resp = await dio.post(
       '/playlists/$playlistId/synthesize',
-      queryParameters: {'speed': speed},
+      queryParameters: {
+        'speed': speed,
+        'voice_id': ?voiceId,
+      },
+      options: Options(receiveTimeout: const Duration(seconds: 90)),
     );
     return Map<String, dynamic>.from(resp.data as Map);
   }
@@ -483,16 +557,76 @@ class ApiClient {
     String filePath, {
     String? name,
     String? subject,
+    String parseMode = 'auto',
+    int? pageStart,
+    int? pageEnd,
   }) async {
     final form = FormData.fromMap({
       'file': await MultipartFile.fromFile(filePath),
       'name': ?name,
       'subject': ?subject,
+      'parse_mode': parseMode,
+      'page_start': ?pageStart,
+      'page_end': ?pageEnd,
     });
     final resp = await dio.post(
       '/question-banks/import',
       data: form,
-      options: Options(receiveTimeout: const Duration(minutes: 2)),
+      options: Options(receiveTimeout: const Duration(minutes: 4)),
+    );
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
+  Future<Map<String, dynamic>> getBankQuestions(
+    String bankId, {
+    String? questionType,
+    String? chapter,
+    String? keyword,
+    bool shuffle = false,
+    int? limit,
+  }) async {
+    final resp = await dio.get(
+      '/question-banks/$bankId/questions',
+      queryParameters: {
+        if (questionType != null && questionType != 'all')
+          'question_type': questionType,
+        if (chapter != null && chapter != 'all') 'chapter': chapter,
+        if (keyword != null && keyword.trim().isNotEmpty)
+          'keyword': keyword.trim(),
+        if (shuffle) 'shuffle': true,
+        'limit': ?limit,
+      },
+    );
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
+  Future<Map<String, dynamic>> exportQuestionBank(
+    String bankId, {
+    String fmt = 'markdown',
+  }) async {
+    final resp = await dio.get(
+      '/question-banks/$bankId/export',
+      queryParameters: {'fmt': fmt},
+    );
+    return Map<String, dynamic>.from(resp.data as Map);
+  }
+
+  Future<Map<String, dynamic>> submitBankAnswer(
+    String bankId,
+    String questionId, {
+    String? userAnswer,
+    String? selfRating,
+    bool addToMistakesIfWrong = true,
+    bool forceAddToMistakes = false,
+  }) async {
+    final resp = await dio.post(
+      '/question-banks/$bankId/questions/$questionId/submit',
+      data: {
+        'user_answer': ?userAnswer,
+        'self_rating': ?selfRating,
+        'add_to_mistakes_if_wrong': addToMistakesIfWrong,
+        'force_add_to_mistakes': forceAddToMistakes,
+      },
     );
     return Map<String, dynamic>.from(resp.data as Map);
   }

@@ -26,7 +26,8 @@ class Settings(BaseSettings):
     provider_mode: Literal["mock", "live"] = "mock"
     vlm_api_base: str = ""
     vlm_api_key: str = ""
-    vlm_model: str = "gpt-4o-mini"
+    vlm_model: str = "qwen3.6-plus"
+    llm_model: str = "qwen-plus"
 
     tts_provider: Literal["mock", "edge", "openai", "dashscope"] = "mock"
     tts_voice: str = "zh-CN-XiaoxiaoNeural"

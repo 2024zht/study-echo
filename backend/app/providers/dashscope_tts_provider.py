@@ -96,14 +96,16 @@ class DashScopeTTSProvider(TTSProvider):
 
     def _synthesize_sync(self, text: str, voice: str, speed: float) -> bytes:
         import dashscope
-        from dashscope.audio.tts_v2 import SpeechSynthesizer
+        from dashscope.audio.tts_v2 import AudioFormat, SpeechSynthesizer
 
         dashscope.api_key = self.api_key
-        # CosyVoice v2 speech_rate supports [0.5, 2.0]
+        # CosyVoice v2 speech_rate supports [0.5, 2.0]; use 48kHz 256kbps studio MP3
+        # instead of the SDK's default 22.05kHz low-sample-rate format.
         rate = max(0.5, min(2.0, float(speed)))
         synthesizer = SpeechSynthesizer(
             model=self.model,
             voice=voice,
+            format=AudioFormat.MP3_48000HZ_MONO_256KBPS,
             speech_rate=rate,
         )
         audio_bytes = synthesizer.call(text)
@@ -140,7 +142,7 @@ def _clone_voice_sync(
     audio_url: str | None,
 ) -> dict[str, Any]:
     import dashscope
-    from dashscope.audio.tts_v2 import SpeechSynthesizer, VoiceEnrollmentService
+    from dashscope.audio.tts_v2 import AudioFormat, SpeechSynthesizer, VoiceEnrollmentService
 
     dashscope.api_key = api_key.strip()
     effective_url = (audio_url or "").strip()
@@ -196,7 +198,11 @@ def _clone_voice_sync(
     sample_text = "你好，这是知响为你复刻的专属学习音色。今晚我们一起轻松复习重点，睡前安静听题。"
     sample_bytes: bytes | None = None
     try:
-        synth = SpeechSynthesizer(model=target_model, voice=str(provider_voice_id))
+        synth = SpeechSynthesizer(
+            model=target_model,
+            voice=str(provider_voice_id),
+            format=AudioFormat.MP3_48000HZ_MONO_256KBPS,
+        )
         raw = synth.call(sample_text)
         if raw and isinstance(raw, (bytes, bytearray)):
             sample_bytes = bytes(raw)

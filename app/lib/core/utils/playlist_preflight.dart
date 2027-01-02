@@ -46,6 +46,41 @@ class PlaylistPreflightReport {
 class PlaylistPreflightEngine {
   const PlaylistPreflightEngine._();
 
+  static const _calculationSubjectKeywords = [
+    '高等数学',
+    '高数',
+    '线性代数',
+    '线代',
+    '概率论',
+    '数理统计',
+    '数学',
+    '数一',
+    '数二',
+    '数三',
+    '微积分',
+    '物理',
+    '电路',
+  ];
+
+  static final _heavyMathFormulaRegex = RegExp(
+    r'\\(int|oint|sum|lim|frac|dfrac|sqrt|begin\{|prod|partial|nabla|infty)',
+  );
+
+  /// Returns true when an item is suited for eyes-closed bedtime listening
+  /// (e.g. politics/思政, English, 408, memorization notes/cards) rather than
+  /// pen-and-paper math/formula calculation problems.
+  static bool isSuitableForBedtimeListening(StudyItemModel item) {
+    final subj = (item.subject ?? '').trim();
+    for (final kw in _calculationSubjectKeywords) {
+      if (subj.contains(kw)) return false;
+    }
+    if (_heavyMathFormulaRegex.hasMatch(item.stem)) return false;
+    if (item.options.any((o) => _heavyMathFormulaRegex.hasMatch(o))) {
+      return false;
+    }
+    return true;
+  }
+
   static PlaylistPreflightReport analyze({
     required List<StudyItemModel> items,
     required PlaylistMode mode,
@@ -69,7 +104,10 @@ class PlaylistPreflightEngine {
         );
         continue;
       }
+      final isTextKnowledgeCard =
+          item.itemType == 'knowledge_card' && item.stem.trim().length >= 15;
       if (item.needsVisual &&
+          !isTextKnowledgeCard &&
           (item.spokenScriptOverride == null ||
               item.spokenScriptOverride!.trim().isEmpty)) {
         blocked.add(
@@ -82,14 +120,20 @@ class PlaylistPreflightEngine {
         );
         continue;
       }
-      if (mode == PlaylistMode.pauseQa &&
+      // Pure knowledge cards (handwritten notes / recitation outlines) do not have
+      // an objective answer key — play them naturally as verbatim recitation even in pauseQa mode!
+      final effectiveMode = item.itemType == 'knowledge_card'
+          ? PlaylistMode.verbatim
+          : mode;
+
+      if (effectiveMode == PlaylistMode.pauseQa &&
           (item.confirmedAnswer == null ||
               item.confirmedAnswer!.trim().isEmpty)) {
         blocked.add(
           BlockedPlaylistItem(
             item: item,
             reasonCode: 'missing_confirmed_answer',
-            reasonLabel: '没有已确认答案，仅允许「仅听问题」模式',
+            reasonLabel: '没有已确认答案，仅允许「仅听问题」或「原文朗读」模式',
             suggestedAction: '切为仅听问题',
           ),
         );
@@ -98,14 +142,15 @@ class PlaylistPreflightEngine {
 
       final spoken = item.spokenScriptOverride ?? item.stem;
       int chars = spoken.length + item.options.join(' ').length;
-      if (mode == PlaylistMode.pauseQa) {
+      if (effectiveMode == PlaylistMode.pauseQa) {
         chars += (item.confirmedAnswer ?? '').length;
         if (includeExplanation) {
           chars += (item.explanation ?? '').length;
         }
       }
       final speechMs = ((chars / 4.5) * 1000).round().clamp(1500, 120000);
-      final gapMs = mode == PlaylistMode.verbatim ? 0 : pauseSeconds * 1000;
+      final gapMs =
+          effectiveMode == PlaylistMode.verbatim ? 0 : pauseSeconds * 1000;
       final itemTotal = speechMs + gapMs;
       totalMs += itemTotal;
 
@@ -115,7 +160,7 @@ class PlaylistPreflightEngine {
       playable.add(
         PlayablePlaylistItem(
           item: item,
-          effectiveMode: mode,
+          effectiveMode: effectiveMode,
           estimatedDurationMs: itemTotal,
           hasStaleAudio: stale,
         ),

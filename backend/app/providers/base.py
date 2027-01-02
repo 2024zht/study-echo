@@ -22,6 +22,7 @@ class ExtractedItemDraft(BaseModel):
     crop_rect: list[float] | None = None  # normalized [x0, y0, x1, y1]
     uncertain_spans: list[UncertainSpan] = Field(default_factory=list)
     subject: str | None = None
+    tags: list[str] = Field(default_factory=list)
 
 
 class GeneratedQuestionDraft(BaseModel):
@@ -50,6 +51,7 @@ class VisionOCRProvider(Protocol):
         image_bytes: bytes,
         mime_type: str,
         filename: str | None = None,
+        custom_prompt: str | None = None,
     ) -> list[ExtractedItemDraft]: ...
 
 

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:studyecho_app/core/models/study_models.dart';
+import 'package:studyecho_app/core/ui/echo_math_text.dart';
 import 'package:studyecho_app/core/ui/echo_ui.dart';
 
 class ScratchStroke {
@@ -1127,7 +1128,7 @@ class _DraggableFloatingQuestionCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
+                      EchoMathText(
                         q.stem,
                         style: TextStyle(
                           fontSize: 14,
@@ -1141,7 +1142,7 @@ class _DraggableFloatingQuestionCard extends StatelessWidget {
                         for (final opt in q.options)
                           Padding(
                             padding: const EdgeInsets.only(bottom: 5),
-                            child: Text(
+                            child: EchoMathText(
                               opt,
                               style: TextStyle(
                                 fontSize: 13,

@@ -1,9 +1,9 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import get_current_user
@@ -23,6 +23,11 @@ router = APIRouter(prefix="/mistakes", tags=["mistakes"])
 class ManualMistakeIn(BaseModel):
     study_item_id: str
     mistake_reasons: list[str] = Field(default_factory=list)
+
+
+class BatchDeleteMistakesIn(BaseModel):
+    mistake_ids: list[str] = Field(default_factory=list)
+    delete_items: bool = False
 
 
 class AttemptIn(BaseModel):
@@ -116,3 +121,63 @@ async def patch_mistake(
     db: AsyncSession = Depends(get_db),
 ):
     return await update_mistake_entry(db, user, mistake_id, patch)
+
+
+@router.post("/batch-delete")
+async def batch_delete_mistakes(
+    payload: BatchDeleteMistakesIn,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    ids = [i.strip() for i in payload.mistake_ids if i and i.strip()]
+    if not ids:
+        return {"deleted_count": 0, "deleted_ids": []}
+    res = await db.execute(
+        select(MistakeEntry).where(
+            MistakeEntry.id.in_(ids),
+            MistakeEntry.user_id == user.id,
+        )
+    )
+    entries = list(res.scalars().all())
+    if not entries:
+        return {"deleted_count": 0, "deleted_ids": []}
+    deleted_ids = [e.id for e in entries]
+    study_item_ids = [e.study_item_id for e in entries]
+    await db.execute(
+        delete(MistakeEntry).where(
+            MistakeEntry.id.in_(deleted_ids),
+            MistakeEntry.user_id == user.id,
+        )
+    )
+    if payload.delete_items and study_item_ids:
+        item_res = await db.execute(
+            select(StudyItem).where(
+                StudyItem.id.in_(study_item_ids),
+                StudyItem.user_id == user.id,
+                StudyItem.deleted_at.is_(None),
+            )
+        )
+        now = datetime.now(timezone.utc)
+        for item in item_res.scalars().all():
+            item.deleted_at = now
+            item.version += 1
+            item.updated_at = now
+    await db.commit()
+    return {"deleted_count": len(deleted_ids), "deleted_ids": deleted_ids}
+
+
+@router.delete("/{mistake_id}")
+async def delete_mistake(
+    mistake_id: str,
+    delete_item: bool = False,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await batch_delete_mistakes(
+        BatchDeleteMistakesIn(mistake_ids=[mistake_id], delete_items=delete_item),
+        user=user,
+        db=db,
+    )
+    if res["deleted_count"] == 0:
+        raise HTTPException(status_code=404, detail="错题不存在")
+    return {"deleted": True, "id": mistake_id}
