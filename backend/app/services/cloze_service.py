@@ -30,7 +30,17 @@ _QUOTED_RES = (
     re.compile(r"《([^》\n]{2,22})》"),
     re.compile(r'"([^"\n]{2,24})"'),
 )
-_COLON_CLAUSE_RE = re.compile(r"[:：]\s*([^，。；;！？!?\n]{2,24})")
+_COLON_CLAUSE_RE = re.compile(r"[:：]\s*([^，。；;！？!?\n*]{2,26})")
+_BULLET_COLON_RIGHT_RE = re.compile(
+    r"(?m)^[ \t]*(?:[\*\-•]\s+)?(?:\*\*[^*\n]{1,16}\*\*|[\u4e00-\u9fffA-Za-z0-9（()）]{1,12})\s*[:：]\s*([^\n。；;！？!?]{2,36})"
+)
+_HEADING_LINE_RE = re.compile(
+    r"(?m)^[ \t]*(?:#{1,6}\s+.+|\*\*[^*\n]{2,40}\*\*[ \t]*|[一二三四五六七八九十]+[、\.．][^\n]{1,30}|[0-9]+[、\.．]\s*[^\n：:]{2,26})[ \t]*$"
+)
+_COLON_CUE_LEFT_RE = re.compile(
+    r"(?m)^([ \t]*(?:[\*\-•]\s+)?(?:\*\*[^*\n]{1,16}\*\*|[\u4e00-\u9fffA-Za-z0-9（()）]{1,12})\s*[:：])"
+)
+_CIRCLED_ITEM_RE = re.compile(r"[①②③④⑤⑥⑦⑧⑨⑩]\s*(?:是)?([^\n，。；;！？!?]{4,24})")
 _ENUM_SPLIT_RE = re.compile(r"[、/]")
 _PARALLEL_ENUM_RE = re.compile(
     r"(?:[\u4e00-\u9fffA-Za-z0-9]{2,6}(?:[、/][\u4e00-\u9fffA-Za-z0-9]{2,6}){1,4})"
@@ -163,7 +173,7 @@ def _overlaps(start: int, end: int, ranges: list[tuple[int, int]]) -> bool:
 
 def _is_valid_term(term: str) -> bool:
     cleaned = term.strip()
-    if len(cleaned) < 2 or len(cleaned) > 26:
+    if len(cleaned) < 2 or len(cleaned) > 36:
         return False
     if any(ch in cleaned for ch in ("$", "\\", "{", "}", "\n", "\r")):
         return False
@@ -203,6 +213,12 @@ def auto_generate_cloze_text(stem: str, subject: str | None = None) -> str:
     protected: list[tuple[int, int]] = [
         (m.start(), m.end()) for m in _LATEX_SPAN_RE.finditer(base_text)
     ]
+    # Never blank structural headings (e.g. **1. 新问题（由外及内）**, ### 标题)
+    # or colon-left recall cue labels (e.g. * **世情**：, * **本质**：).
+    for m in _HEADING_LINE_RE.finditer(base_text):
+        protected.append((m.start(), m.end()))
+    for m in _COLON_CUE_LEFT_RE.finditer(base_text):
+        protected.append((m.start(1), m.end(1)))
 
     candidates: list[_Candidate] = []
 
@@ -214,20 +230,32 @@ def auto_generate_cloze_text(stem: str, subject: str | None = None) -> str:
             return
         candidates.append(_Candidate(priority, rep_start, rep_end, inner_clean))
 
-    # 1. Markdown **bold** phrases (replace outer **...** with {{c1::...}}).
-    for m in _BOLD_RE.finditer(base_text):
-        add_candidate(100, m.start(), m.end(), m.group(1))
+    # 1a. Structured outline/bullet lines (`* **世情**：<answer>`): keep left cue, blank right answer!
+    for m in _BULLET_COLON_RIGHT_RE.finditer(base_text):
+        raw_ans = m.group(1)
+        trimmed = raw_ans.strip()
+        if 2 <= len(trimmed) <= 36:
+            lead = len(raw_ans) - len(raw_ans.lstrip())
+            add_candidate(
+                105,
+                m.start(1) + lead,
+                m.start(1) + lead + len(trimmed),
+                trimmed,
+            )
 
-    # 2. Quoted terms “...”, 「...」, 《...》, "...".
-    for q_re in _QUOTED_RES:
-        for m in q_re.finditer(base_text):
-            add_candidate(92, m.start(1), m.end(1), m.group(1))
-
-    # 3. Colon-right key phrases or enumerations (e.g. 立足于：世情、国情、党情).
+    # 1b. Mid-prose colon-right key phrases or short enumerations (e.g. 立足于：世情/国情/党情的深刻变化，...).
     for m in _COLON_CLAUSE_RE.finditer(base_text):
         clause = m.group(1)
         clause_start = m.start(1)
-        if _ENUM_SPLIT_RE.search(clause):
+        # If the right side is a short parallel list (like 世情/国情/党情), blank each item;
+        # if it's a full bullet definition (like 维护国家主权、安全、发展利益的任务变得更加艰巨),
+        # blank the full memorization answer right of the colon!
+        trimmed_clause = clause.strip()
+        is_short_enum = (
+            _ENUM_SPLIT_RE.search(trimmed_clause) is not None
+            and len(trimmed_clause) <= 18
+        )
+        if is_short_enum:
             cursor = 0
             parts = _ENUM_SPLIT_RE.split(clause)
             cleaned_parts: list[tuple[int, int, str]] = []
@@ -236,7 +264,6 @@ def auto_generate_cloze_text(stem: str, subject: str | None = None) -> str:
                 if idx >= 0:
                     lead = len(p) - len(p.lstrip())
                     stripped = p.strip()
-                    # Trim trailing modifier phrase like "党情的深刻变化" -> "党情" on last enum item
                     if p_idx == len(parts) - 1 and "的" in stripped and len(stripped) > 3:
                         head = stripped.split("的", 1)[0]
                         if 2 <= len(head) <= 6:
@@ -252,17 +279,32 @@ def auto_generate_cloze_text(stem: str, subject: str | None = None) -> str:
                     cursor = idx + len(p)
             if 2 <= len(cleaned_parts) <= 5:
                 for ps, pe, ptxt in cleaned_parts:
-                    add_candidate(86, ps, pe, ptxt)
+                    add_candidate(104, ps, pe, ptxt)
                 continue
-        trimmed_clause = clause.strip()
-        if 2 <= len(trimmed_clause) <= 16:
+        if 2 <= len(trimmed_clause) <= 36:
             lead = len(clause) - len(clause.lstrip())
             add_candidate(
-                84,
+                102,
                 clause_start + lead,
                 clause_start + lead + len(trimmed_clause),
                 trimmed_clause,
             )
+
+    # 2. Mid-sentence Markdown **bold** phrases (headings & colon-left labels are already protected!).
+    for m in _BOLD_RE.finditer(base_text):
+        add_candidate(96, m.start(), m.end(), m.group(1))
+
+    # 3. Quoted terms “...”, 「...」, 《...》, "...".
+    for q_re in _QUOTED_RES:
+        for m in q_re.finditer(base_text):
+            add_candidate(92, m.start(1), m.end(1), m.group(1))
+
+    # 3b. Circled numbered outline clauses (① / ② / ③)
+    for m in _CIRCLED_ITEM_RE.finditer(base_text):
+        clause = m.group(1).strip()
+        if 3 <= len(clause) <= 24:
+            lead = len(m.group(1)) - len(m.group(1).lstrip())
+            add_candidate(88, m.start(1) + lead, m.start(1) + lead + len(clause), clause)
 
     # 4. Parallel enumerations separated by 、 or / (e.g. 世情、国情、党情 / 世情/国情/党情).
     for m in _PARALLEL_ENUM_RE.finditer(base_text):

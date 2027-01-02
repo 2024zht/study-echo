@@ -67,6 +67,34 @@ def test_auto_generate_cloze_english_and_cs_terms():
     assert "TCP" in blanks
 
 
+def test_auto_generate_cloze_keeps_headings_and_colon_cues_blanks_right_side():
+    stem = (
+        "**一、持之以恒推进全面从严治党**\n\n"
+        "**1. 新问题（由外及内）**\n"
+        "*   **世情**：维护国家主权、安全、发展利益的任务变得更加艰巨\n"
+        "*   **国情**：推动改革发展，维护社会和谐稳定\n"
+        "*   **党情**：党保持先进性、纯洁性的任务变得更加艰巨\n\n"
+        "**2. 新挑战（由事及人）**\n"
+        "*   **内容**：对党的执政能力、领导水平、队伍素质、拒腐防变带来新挑战\n"
+        "*   **本质**：执政质变\n\n"
+        "**3. 新要求（由内到外）**\n"
+        "*   ① 是保持党的先进性和纯洁性，巩固党的执政地位的必然要求"
+    )
+    out = auto_generate_cloze_text(stem, subject="毛概")
+    blanks = CLOZE_TOKEN_RE.findall(out)
+    # Headings and colon-left cue labels must remain VISIBLE (not blanked)!
+    assert "世情" not in blanks
+    assert "国情" not in blanks
+    assert "党情" not in blanks
+    assert "本质" not in blanks
+    assert "**1. 新问题（由外及内）**" in out
+    assert "**世情**：" in out
+    # Colon-right memorization answers MUST be blanked!
+    assert "执政质变" in blanks
+    assert any("维护国家主权" in b for b in blanks)
+    assert any("推动改革发展" in b for b in blanks)
+
+
 @pytest.mark.asyncio
 async def test_cloze_endpoints_auto_manual_and_image_occlusion(client):
     auth = await register_and_auth(client, email="cloze_user@example.com")

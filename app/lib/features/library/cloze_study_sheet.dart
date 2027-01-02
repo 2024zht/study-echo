@@ -976,12 +976,15 @@ class _ClozeStudySheetContentState extends State<_ClozeStudySheetContent> {
           ),
         );
       } else {
+        final cleanedProse = seg.content
+            .replaceAll(RegExp(r'(^|\n)[ \t]*[\*\-][ \t]+'), r'$1• ')
+            .replaceAll(RegExp(r'(^|\n)[ \t]*#{1,6}[ \t]+'), r'$1');
         final boldRe = RegExp(r'\*\*(.+?)\*\*');
         var cursor = 0;
-        for (final m in boldRe.allMatches(seg.content)) {
+        for (final m in boldRe.allMatches(cleanedProse)) {
           if (m.start > cursor) {
             out.add(TextSpan(
-              text: seg.content.substring(cursor, m.start),
+              text: cleanedProse.substring(cursor, m.start),
               style: baseStyle,
             ));
           }
@@ -991,9 +994,9 @@ class _ClozeStudySheetContentState extends State<_ClozeStudySheetContent> {
           ));
           cursor = m.end;
         }
-        if (cursor < seg.content.length) {
+        if (cursor < cleanedProse.length) {
           out.add(TextSpan(
-            text: seg.content.substring(cursor),
+            text: cleanedProse.substring(cursor),
             style: baseStyle,
           ));
         }

@@ -574,61 +574,57 @@ class _RedoQuestionPaneState extends ConsumerState<_RedoQuestionPane> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
             children: [
-              Expanded(
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    if (item.subject != null)
-                      EchoTag(label: item.subject!, tone: EchoTagTone.slate),
-                    EchoTag(
-                      label: isMulti
-                          ? '多选题'
-                          : (item.questionType == 'judge'
-                              ? '判断题'
-                              : (isShort ? '简答题' : '单选题')),
-                      tone: EchoTagTone.neutral,
-                    ),
-                    EchoTag(
-                      label: '累计错 ${widget.mistake.errorCount} 次',
-                      tone: EchoTagTone.terracotta,
-                    ),
-                    EchoTag(
-                      label: MistakeEntryModel.statusLabel(
-                          widget.mistake.masteryStatus),
-                      tone: widget.mistake.masteryStatus == MasteryStatus.mastered
-                          ? EchoTagTone.sage
-                          : EchoTagTone.amber,
-                    ),
-                    if (widget.mistake.suggestedMastered)
-                      const EchoTag(
-                        label: '连续两日独立答对 · 建议标为已掌握',
-                        tone: EchoTagTone.sage,
-                        icon: Icons.auto_awesome,
-                      ),
-                  ],
-                ),
+              if (item.subject != null)
+                EchoTag(label: item.subject!, tone: EchoTagTone.slate),
+              EchoTag(
+                label: isMulti
+                    ? '多选题'
+                    : (item.questionType == 'judge'
+                        ? '判断题'
+                        : (isShort ? '简答题' : '单选题')),
+                tone: EchoTagTone.neutral,
               ),
-              const SizedBox(width: 8),
-              if (item.sourceAssetId != null || item.localImagePath != null) ...[
+              EchoTag(
+                label: '累计错 ${widget.mistake.errorCount} 次',
+                tone: EchoTagTone.terracotta,
+              ),
+              EchoTag(
+                label: MistakeEntryModel.statusLabel(
+                    widget.mistake.masteryStatus),
+                tone: widget.mistake.masteryStatus == MasteryStatus.mastered
+                    ? EchoTagTone.sage
+                    : EchoTagTone.amber,
+              ),
+              if (widget.mistake.suggestedMastered)
+                const EchoTag(
+                  label: '连续两日独立答对 · 建议标为已掌握',
+                  tone: EchoTagTone.sage,
+                  icon: Icons.auto_awesome,
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              if (item.sourceAssetId != null || item.localImagePath != null)
                 EchoSecondaryButton(
                   label: '原题图',
                   icon: Icons.crop_free_rounded,
                   height: 32,
                   onPressed: () => showSourceImageLightbox(context, ref, item),
                 ),
-                const SizedBox(width: 6),
-              ],
               EchoSecondaryButton(
                 label: '编辑',
                 icon: Icons.edit_outlined,
                 height: 32,
                 onPressed: () => showItemProofingEditor(context, ref, item),
               ),
-              const SizedBox(width: 6),
               EchoSecondaryButton(
                 label: '草稿纸',
                 icon: Icons.draw_outlined,
